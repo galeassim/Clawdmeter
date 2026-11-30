@@ -90,6 +90,13 @@ pub fn describe(v: &Value) -> Option<(String, String, String)> {
     Some((shorten(&tool), shorten(&what), shorten(&project)))
 }
 
+/// Claude Code would have asked a person. PermissionRequest also runs for a
+/// call that can't prompt and would be auto-denied (`dontAsk`); the device
+/// stays out of those, so it never adds an approval the app wouldn't ask for.
+pub fn would_prompt(v: &Value) -> bool {
+    !matches!(v.get("permission_mode").and_then(Value::as_str), Some("dontAsk" | "bypassPermissions"))
+}
+
 /// The hook's answer for Claude Code.
 pub fn decision_json(allow: bool) -> String {
     let decision = if allow {
@@ -111,6 +118,9 @@ fn device_connected(state: &Path, now: i64) -> bool {
 /// the terminal.
 pub fn hook(input: &str, state: &Path, now: i64, wait: Duration) -> Option<bool> {
     let v: Value = serde_json::from_str(input).ok()?;
+    if !would_prompt(&v) {
+        return None;
+    }
     let (t, m, p) = describe(&v)?;
     if !device_connected(state, now) {
         return None;
@@ -187,6 +197,15 @@ mod tests {
         assert_eq!(describe(&v).unwrap().0, "create_pr");
         let long = "x".repeat(300);
         assert_eq!(describe(&json!({"tool_name":"Bash","tool_input":{"command":long}})).unwrap().1.chars().count(), SUMMARY_MAX);
+    }
+
+    #[test]
+    fn only_where_a_person_would_be_asked() {
+        assert!(would_prompt(&json!({"permission_mode":"default"})));
+        assert!(would_prompt(&json!({"permission_mode":"acceptEdits"})));
+        assert!(would_prompt(&json!({})));
+        assert!(!would_prompt(&json!({"permission_mode":"dontAsk"})));
+        assert!(!would_prompt(&json!({"permission_mode":"bypassPermissions"})));
     }
 
     #[test]
