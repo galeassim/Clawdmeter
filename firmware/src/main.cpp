@@ -208,6 +208,10 @@ static void check_serial_cmd() {
             else if (strcmp(cmd_buf, "info") == 0)  send_info();
             else if (strcmp(cmd_buf, "perf") == 0)  perf_print();
             else if (strcmp(cmd_buf, "allview") == 0) { multi_view_toggle(); Serial.printf("allview %s\n", multi_view_visible() ? "on" : "off"); }
+            else if (strcmp(cmd_buf, "allview low") == 0) {   // test: Codex at 6% left until the next real write
+                MultiData md;
+                if (multi_parse("{\"mp\":[{\"p\":\"cl\",\"s\":40,\"sr\":120,\"w\":30,\"wr\":7000,\"wf\":10,\"rc\":5,\"rn\":\"Dec 10\"},{\"p\":\"cx\",\"w\":94,\"wr\":4000,\"rc\":3,\"rn\":\"Dec 1\"},{\"p\":\"gm\",\"s\":0,\"sr\":-1,\"w\":0,\"wr\":-1}]}", &md)) multi_view_update(&md);
+            }
             else if (strcmp(cmd_buf, "ble") == 0) ble_print_status();
             else if (strcmp(cmd_buf, "disconnect") == 0) ble_disconnect_all();
             else if (strcmp(cmd_buf, "unpair") == 0) {

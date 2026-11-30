@@ -1,4 +1,5 @@
 #include "ui_multi.h"
+#include <Arduino.h>
 #include <lvgl.h>
 #include <stdio.h>
 #include <string.h>
@@ -26,6 +27,7 @@ struct MeterW {
     lv_obj_t* track;
     lv_obj_t* fill;
     lv_obj_t* fable;
+    lv_obj_t* tick;    // pace marker: where an even burn would be now
     lv_obj_t* foot;
 };
 
@@ -35,6 +37,7 @@ struct RowW {
     lv_obj_t* pill_lbl;
     lv_obj_t* extra;
     lv_obj_t* none;
+    lv_obj_t* detail;  // full screen: credits and age, at the bottom
     MeterW    m[3];   // [2]: Fable, in the full-screen view
 };
 
@@ -47,6 +50,11 @@ static bool        have_data;
 static bool        enabled = true;
 static bool        shown;
 static int         focus = -1;   // a provider shown full screen, -1: all three
+// Low: a window with LOW_LEFT_PCT or less left. Its box flashes red, and the
+// update that makes a provider low shows it full screen (once per drop).
+#define LOW_LEFT_PCT 10
+static bool        low[MP_COUNT];
+static int         flash_on = -1;
 static int         W, H;
 static int         header_h;   // the classic header's bottom (Clawd, clock, battery)
 
@@ -78,6 +86,8 @@ static void make_meter(lv_obj_t* box, MeterW* m) {
     lv_obj_set_style_bg_opa(m->fill, LV_OPA_COVER, 0);
     m->fable = plain(m->track);
     lv_obj_set_style_bg_opa(m->fable, LV_OPA_COVER, 0);
+    m->tick = plain(m->track);
+    lv_obj_set_style_bg_opa(m->tick, LV_OPA_COVER, 0);
     m->foot = text(box, &font_styrene_16);
 }
 
@@ -117,6 +127,12 @@ void multi_view_init(void) {
         lv_obj_set_style_text_align(r.extra, LV_TEXT_ALIGN_RIGHT, 0);
         r.none = text(r.box, &font_styrene_20);
         lv_label_set_text(r.none, "no data");
+        r.detail = text(r.box, &font_styrene_20);
+        lv_obj_set_style_text_line_space(r.detail, 6, 0);
+        lv_obj_add_flag(r.detail, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_border_color(r.box, THEME_RED, 0);
+        lv_obj_set_style_border_width(r.box, 3, 0);
+        lv_obj_set_style_border_opa(r.box, LV_OPA_TRANSP, 0);
         for (MeterW& m : r.m) make_meter(r.box, &m);
     }
 }
@@ -131,8 +147,10 @@ static void hide_meter(MeterW* m) {
 }
 
 // One meter at (x, y), w wide: "% left" + label, the reset, a bar, a footer.
+// window_min > 0: the window's length, for the pace tick (and, full screen,
+// the pace footer). tall: the full-screen view's thicker bar.
 static int draw_meter(MeterW* m, int x, int y, int w, bool wide, int used, int32_t reset_min,
-                       const char* what, int fable_pct) {
+                       const char* what, int fable_pct, int32_t window_min, bool tall = false) {
     lv_obj_t* parts[] = { m->pct, m->lbl, m->reset, m->track, m->foot };
     for (lv_obj_t* o : parts) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
     const bool big = wide && ML.big_pct;
@@ -170,7 +188,7 @@ static int draw_meter(MeterW* m, int x, int y, int w, bool wide, int used, int32
         lv_obj_add_flag(m->reset, LV_OBJ_FLAG_HIDDEN);
     }
 
-    const int bar_h = big ? 14 : 12;
+    const int bar_h = tall ? 22 : big ? 14 : 12;
     // Digits have no descent: the bar sits just under the label's descenders.
     const int bar_y = y + pct_h - pf->base_line + lf->base_line + 3;
     lv_obj_set_pos(m->track, x, bar_y);
@@ -193,10 +211,31 @@ static int draw_meter(MeterW* m, int x, int y, int w, bool wide, int used, int32
         lv_obj_add_flag(m->fable, LV_OBJ_FLAG_HIDDEN);
     }
 
+    // Pace tick: where an even burn through the window would have the bar now.
+    const int pace = multi_pace_diff(v, reset_min, window_min);
+    if (pace != MULTI_PACE_UNKNOWN) {
+        const int even = v - pace;
+        int tx = (int)((int64_t)w * even / 100) - 1;
+        if (tx < 2) tx = 2;
+        if (tx > w - 5) tx = w - 5;
+        lv_obj_clear_flag(m->tick, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_pos(m->tick, tx, 0);
+        lv_obj_set_size(m->tick, 3, bar_h);
+        lv_obj_set_style_bg_color(m->tick, THEME_TEXT, 0);
+    } else {
+        lv_obj_add_flag(m->tick, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    const lv_font_t* ff = tall ? &font_styrene_20 : &font_styrene_16;
+    lv_obj_set_style_text_font(m->foot, ff, 0);
     lv_obj_set_style_text_color(m->foot, THEME_DIM, 0);
     lv_obj_set_pos(m->foot, x, bar_y + bar_h + 3);
     lv_obj_set_width(m->foot, w);
-    if (fable_pct >= 0) {
+    if (tall && pace != MULTI_PACE_UNKNOWN) {
+        multi_fmt_pace(pace, buf, sizeof buf);
+        lv_label_set_text(m->foot, buf);
+        if (pace > MULTI_PACE_SLACK) lv_obj_set_style_text_color(m->foot, THEME_AMBER, 0);
+    } else if (fable_pct >= 0) {
         snprintf(buf, sizeof buf, "Fable %d%% left", multi_left(fable_pct));
         lv_label_set_text(m->foot, buf);
     } else if (!wide && rs[0]) {
@@ -206,7 +245,7 @@ static int draw_meter(MeterW* m, int x, int y, int w, bool wide, int used, int32
         lv_obj_add_flag(m->foot, LV_OBJ_FLAG_HIDDEN);
         return bar_y + bar_h;
     }
-    return bar_y + bar_h + 3 + font_styrene_16.line_height;
+    return bar_y + bar_h + 3 + ff->line_height;
 }
 
 // Draws row i and returns the height its content needs.
@@ -221,10 +260,13 @@ static int draw_row(int i, int full_h) {
     lv_obj_set_style_text_color(r.pill_lbl, i == MP_CLAUDE ? THEME_ACCENT : i == MP_GEMINI
                                 ? lv_color_hex(GEMINI_BLUE) : THEME_TEXT, 0);
 
-    // Header right: reset credits, or the age of stale numbers.
-    char buf[48] = "";
+    // Header right: reset credits, or the age of stale numbers. Full screen,
+    // they go in the detail block at the bottom instead.
+    char buf[96] = "";
     const bool stale = d.present && d.age_min >= MULTI_STALE_MIN;
-    if (stale) {
+    if (full_h > 0) {
+        // left empty
+    } else if (stale) {
         if (d.age_min >= 120) snprintf(buf, sizeof buf, "updated %ldh ago", (long)(d.age_min / 60));
         else snprintf(buf, sizeof buf, "updated %ldm ago", (long)d.age_min);
     } else if (d.resets_held > 0 && d.resets_next[0]) {
@@ -241,55 +283,73 @@ static int draw_row(int i, int full_h) {
     const int top = ML.inner_pad + font_styrene_20.line_height + 10;   // under the pill
     const int bottom_pad = ML.inner_pad + 4;
     for (MeterW& m : r.m) hide_meter(&m);
+    lv_obj_add_flag(r.detail, LV_OBJ_FLAG_HIDDEN);
     if (!d.present) {
         lv_obj_clear_flag(r.none, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_style_text_color(r.none, THEME_DIM, 0);
         lv_obj_set_pos(r.none, ML.inner_pad, top);
-        return top + font_styrene_20.line_height + bottom_pad;
+        return full_h > 0 ? full_h : top + font_styrene_20.line_height + bottom_pad;
     }
     lv_obj_add_flag(r.none, LV_OBJ_FLAG_HIDDEN);
     const bool has_s = d.session_pct >= 0, has_w = d.weekly_pct >= 0;
     if (full_h > 0) {
-        // Full screen: every window as its own wide meter, Fable included,
-        // spread down the box.
-        struct { int used; int32_t reset; const char* what; } ms[3];
+        // Full screen: every window as its own wide meter with a pace line,
+        // Fable included, centred above a detail block (credits, age).
+        int len = 0, lines = 0;
+        if (d.resets_held >= 0) {
+            len += snprintf(buf + len, sizeof buf - len, "%d reset credit%s held", d.resets_held,
+                            d.resets_held == 1 ? "" : "s");
+            lines++;
+        }
+        if (d.resets_next[0]) {
+            len += snprintf(buf + len, sizeof buf - len, "%sNext one expires %s", lines ? "\n" : "", d.resets_next);
+            lines++;
+        }
+        if (d.age_min >= 1) snprintf(buf + len, sizeof buf - len, "%sUpdated %ldm ago", lines ? "\n" : "", (long)d.age_min);
+        else snprintf(buf + len, sizeof buf - len, "%sUpdated just now", lines ? "\n" : "");
+        lines++;
+        const int detail_h = lines * font_styrene_20.line_height + (lines - 1) * 6;
+        const int detail_y = full_h - bottom_pad - detail_h;
+        lv_label_set_text(r.detail, buf);
+        lv_obj_set_style_text_color(r.detail, THEME_DIM, 0);
+        lv_obj_set_pos(r.detail, ML.inner_pad, detail_y);
+        lv_obj_clear_flag(r.detail, LV_OBJ_FLAG_HIDDEN);
+
+        struct { int used; int32_t reset; int32_t win; const char* what; } ms[3];
         int n = 0;
-        if (has_s) ms[n++] = { d.session_pct, d.session_reset, "left this 5-hour" };
-        if (has_w) ms[n++] = { d.weekly_pct, d.weekly_reset, "left this week" };
-        if (d.fable_pct >= 0) ms[n++] = { d.fable_pct, d.weekly_reset, "Fable this week" };
-        int y = top, gap = 14;
+        if (has_s) ms[n++] = { d.session_pct, d.session_reset, MULTI_5H_MIN, "left this 5-hour" };
+        if (has_w) ms[n++] = { d.weekly_pct, d.weekly_reset, MULTI_WEEK_MIN, "left this week" };
+        if (d.fable_pct >= 0) ms[n++] = { d.fable_pct, d.weekly_reset, MULTI_WEEK_MIN, "Fable this week" };
+        // Measure one meter, then centre them all between the pill and the details.
+        const int mh = n ? draw_meter(&r.m[0], ML.inner_pad, top, iw, true, ms[0].used, ms[0].reset,
+                                      ms[0].what, -1, ms[0].win, true) - top : 0;
+        const int room = detail_y - 16 - top;
+        int gap = n > 1 ? (room - n * mh) / (n + 1) : 0;
+        if (gap > 40) gap = 40;
+        if (gap < 12) gap = 12;
+        int y = top + (room - n * mh - (n - 1) * gap) / 2;
+        if (y < top) y = top;
         for (int k = 0; k < n; k++) {
-            const int b = draw_meter(&r.m[k], ML.inner_pad, y, iw, true, ms[k].used, ms[k].reset, ms[k].what, -1);
-            if (k == 0 && n > 1) {   // every meter is this tall: share the spare height between them
-                const int mh = b - top;
-                gap = (full_h - top - bottom_pad - n * mh) / n;
-                if (gap < 14) gap = 14;
-                if (gap > 48) gap = 48;
-                y = top + gap / 2;
-                draw_meter(&r.m[k], ML.inner_pad, y, iw, true, ms[k].used, ms[k].reset, ms[k].what, -1);
-                y += mh + gap;
-            } else {
-                y = b + gap;
-            }
+            draw_meter(&r.m[k], ML.inner_pad, y, iw, true, ms[k].used, ms[k].reset, ms[k].what, -1, ms[k].win, true);
+            y += mh + gap;
         }
         return full_h;
     }
     if (has_s && has_w) {
         const int hw = (iw - 16) / 2;
         const int b0 = draw_meter(&r.m[0], ML.inner_pad, top, hw, false, d.session_pct, d.session_reset,
-                                  "5-hour", -1);
+                                  "5-hour", -1, MULTI_5H_MIN);
         const int b1 = draw_meter(&r.m[1], ML.inner_pad + hw + 16, top, hw, false, d.weekly_pct,
-                                  d.weekly_reset, "weekly", d.fable_pct);
+                                  d.weekly_reset, "weekly", d.fable_pct, MULTI_WEEK_MIN);
         return (b0 > b1 ? b0 : b1) + bottom_pad;
     } else if (has_w) {
         return draw_meter(&r.m[0], ML.inner_pad, top, iw, true, d.weekly_pct, d.weekly_reset,
-                          "left this week", d.fable_pct) + bottom_pad;
+                          "left this week", d.fable_pct, MULTI_WEEK_MIN) + bottom_pad;
     } else {
         return draw_meter(&r.m[0], ML.inner_pad, top, iw, true, d.session_pct, d.session_reset,
-                          "left this 5-hour", -1) + bottom_pad;
+                          "left this 5-hour", -1, MULTI_5H_MIN) + bottom_pad;
     }
 }
-
 static void relayout(void) {
     if (!root || !have_data) return;
     lv_obj_set_style_bg_color(root, THEME_BG, 0);
@@ -333,12 +393,38 @@ void multi_view_update(const MultiData* d) {
     last = *d;
     have_data = true;
     last_ms = lv_tick_get();
+    // A provider newly low takes the screen (the lowest, if several), once:
+    // a tap or swipe moves on and it stays put until it recovers and drops again.
+    int grab = -1, grab_left = 101;
+    for (int i = 0; i < MP_COUNT; i++) {
+        const MultiRow& r = d->rows[i];
+        int left = 101;
+        if (r.present && r.session_pct >= 0) left = multi_left(r.session_pct);
+        if (r.present && r.weekly_pct >= 0 && multi_left(r.weekly_pct) < left) left = multi_left(r.weekly_pct);
+        const bool now_low = left <= LOW_LEFT_PCT;
+        if (now_low && !low[i] && left < grab_left) { grab = i; grab_left = left; }
+        if (!now_low) lv_obj_set_style_border_opa(rows[i].box, LV_OPA_TRANSP, 0);
+        low[i] = now_low;
+    }
+    if (grab >= 0) {
+        focus = grab;
+        enabled = true;
+        Serial.printf("allview: %s low (%d%% left), full screen\n", NAMES[grab], grab_left);
+    }
     relayout();
+    multi_view_tick();
 }
 
 void multi_view_tick(void) {
     if (!root) return;
     const bool show = enabled && have_data && lv_tick_get() - last_ms < MULTI_SHOW_MS;
+    // Low boxes flash their red border, twice a second.
+    const int phase = (int)((lv_tick_get() / 500) & 1);
+    if (show && phase != flash_on) {
+        flash_on = phase;
+        for (int i = 0; i < MP_COUNT; i++)
+            if (low[i]) lv_obj_set_style_border_opa(rows[i].box, phase ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    }
     if (show == shown) return;
     shown = show;
     if (show) lv_obj_clear_flag(root, LV_OBJ_FLAG_HIDDEN);

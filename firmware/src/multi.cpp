@@ -88,3 +88,18 @@ MultiLayout multi_layout(int w, int h, bool round_panel) {
     l.big_pct = l.row_h - 2 * l.inner_pad >= 110;
     return l;
 }
+
+int multi_pace_diff(int used_pct, int32_t reset_min, int32_t window_min) {
+    if (used_pct < 0 || reset_min < 0 || window_min <= 0) return MULTI_PACE_UNKNOWN;
+    int32_t left = reset_min > window_min ? window_min : reset_min;
+    const int even = (int)((int64_t)(window_min - left) * 100 / window_min);
+    return used_pct - even;
+}
+
+void multi_fmt_pace(int diff, char* buf, size_t cap) {
+    if (!cap) return;
+    if (diff == MULTI_PACE_UNKNOWN) buf[0] = '\0';
+    else if (diff >= -MULTI_PACE_SLACK && diff <= MULTI_PACE_SLACK) snprintf(buf, cap, "On pace");
+    else if (diff > 0) snprintf(buf, cap, "%d%% over pace", diff);
+    else snprintf(buf, cap, "%d%% under pace", -diff);
+}

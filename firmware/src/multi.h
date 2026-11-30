@@ -64,3 +64,13 @@ struct MultiLayout {
 };
 
 MultiLayout multi_layout(int w, int h, bool round_panel);
+
+// Pace: % used minus the % of the window already gone (an even burn).
+// Positive is using faster than even. MULTI_PACE_UNKNOWN without a reset time.
+#define MULTI_PACE_UNKNOWN (-1000)
+#define MULTI_PACE_SLACK 3          // within this many points it's "On pace"
+#define MULTI_WEEK_MIN (7 * 24 * 60)
+#define MULTI_5H_MIN (5 * 60)
+int multi_pace_diff(int used_pct, int32_t reset_min, int32_t window_min);
+// "On pace", "4% over pace", "12% under pace"; "" when unknown.
+void multi_fmt_pace(int diff, char* buf, size_t cap);

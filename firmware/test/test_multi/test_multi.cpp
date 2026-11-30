@@ -99,6 +99,23 @@ static void test_layout_shapes(void) {
     TEST_ASSERT_TRUE(2 * t.pad + 3 * t.row_h + 2 * t.gap <= 340);
 }
 
+static void test_pace(void) {
+    // 5d 5h left of a week: 1d 19h gone, 25% of the week.
+    TEST_ASSERT_EQUAL_INT(2, multi_pace_diff(27, 7500, MULTI_WEEK_MIN));
+    TEST_ASSERT_EQUAL_INT(-25, multi_pace_diff(0, 7560, MULTI_WEEK_MIN));
+    TEST_ASSERT_EQUAL_INT(MULTI_PACE_UNKNOWN, multi_pace_diff(10, -1, MULTI_WEEK_MIN));
+    TEST_ASSERT_EQUAL_INT(50, multi_pace_diff(50, 99999, MULTI_5H_MIN));   // reset past the window: none gone
+    char b[24];
+    multi_fmt_pace(2, b, sizeof b);
+    TEST_ASSERT_EQUAL_STRING("On pace", b);
+    multi_fmt_pace(9, b, sizeof b);
+    TEST_ASSERT_EQUAL_STRING("9% over pace", b);
+    multi_fmt_pace(-25, b, sizeof b);
+    TEST_ASSERT_EQUAL_STRING("25% under pace", b);
+    multi_fmt_pace(MULTI_PACE_UNKNOWN, b, sizeof b);
+    TEST_ASSERT_EQUAL_STRING("", b);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_detects_only_multi_writes);
@@ -108,5 +125,6 @@ int main(int, char**) {
     RUN_TEST(test_main_parser_unchanged);
     RUN_TEST(test_left_and_countdown);
     RUN_TEST(test_layout_shapes);
+    RUN_TEST(test_pace);
     return UNITY_END();
 }
