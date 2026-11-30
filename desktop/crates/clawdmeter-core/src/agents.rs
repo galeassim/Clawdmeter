@@ -1,0 +1,505 @@
+//! The agents view (`ag` write): every recent Claude Code and Codex session
+//! and whether it is working, waiting on the user, or done.
+//!
+//! * Claude Code: the hook's `events.log` (see [`crate::events`]). A prompt
+//!   or a tool call is working, a `Notification` or the question tool is
+//!   waiting (unless the turn had already stopped: that is the idle nudge),
+//!   `Stop` is done. The title is the session's last `customTitle` in its
+//!   transcript, else the folder it runs in.
+//! * Codex: `~/.codex/agent-status/<id>.json` (`busy`, `waiting`, `idle`),
+//!   titled from `~/.codex/session_index.jsonl`.
+//!
+//! Sessions drop off once quiet for long: working [`WORKING_FOR`], waiting
+//! [`WAITING_FOR`], done [`DONE_FOR`] (a killed session never says so).
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use crate::events::{EventTail, HookEvent, HookKind};
+
+/// A working session with no event for this long is gone (s).
+pub const WORKING_FOR: i64 = 30 * 60;
+/// A waiting session drops off after this long (s).
+pub const WAITING_FOR: i64 = 3 * 60 * 60;
+/// A finished session shows this long (s).
+pub const DONE_FOR: i64 = 30 * 60;
+/// Rows the device shows.
+pub const MAX_ROWS: usize = 7;
+/// Characters of a title sent (device fonts are ASCII).
+pub const TITLE_MAX: usize = 30;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Where a session is.
+pub enum State {
+    /// Needs the user: a permission, a question.
+    Waiting,
+    /// Running a turn.
+    Working,
+    /// The turn finished.
+    Done,
+}
+
+impl State {
+    fn code(self) -> &'static str {
+        match self {
+            State::Waiting => "w",
+            State::Working => "r",
+            State::Done => "d",
+        }
+    }
+    fn order(self) -> u8 {
+        match self {
+            State::Waiting => 0,
+            State::Working => 1,
+            State::Done => 2,
+        }
+    }
+    fn keep_for(self) -> i64 {
+        match self {
+            State::Waiting => WAITING_FOR,
+            State::Working => WORKING_FOR,
+            State::Done => DONE_FOR,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Which CLI runs the session.
+pub enum Tool {
+    /// Claude Code.
+    Claude,
+    /// Codex.
+    Codex,
+}
+
+impl Tool {
+    fn code(self) -> &'static str {
+        match self {
+            Tool::Claude => "cl",
+            Tool::Codex => "cx",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+/// One session as the device shows it.
+pub struct Agent {
+    /// Claude Code or Codex.
+    pub tool: Tool,
+    /// Session id.
+    pub id: String,
+    /// Short ASCII title.
+    pub title: String,
+    /// Waiting, working or done.
+    pub state: State,
+    /// When it entered this state (unix s).
+    pub since: i64,
+    /// Its last sign of life (unix s).
+    pub last: i64,
+}
+
+/// One Claude session's state from its hook events, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeSession {
+    /// Current state.
+    pub state: State,
+    /// When it entered it (unix s).
+    pub since: i64,
+    /// Last event (unix s).
+    pub last: i64,
+    /// Config dir (account) it runs under.
+    pub account: Option<PathBuf>,
+}
+
+/// Apply one hook event to the per-session map.
+pub fn apply_event(map: &mut HashMap<String, ClaudeSession>, ev: &HookEvent) {
+    if ev.session.is_empty() {
+        return;
+    }
+    let prev = map.get(&ev.session).map(|s| s.state);
+    let next = match ev.kind {
+        HookKind::UserPromptSubmit | HookKind::PostToolUse => State::Working,
+        HookKind::PreToolUse => State::Waiting,
+        // After Stop a notification is the idle nudge, not a request.
+        HookKind::Notification if prev == Some(State::Done) => State::Done,
+        HookKind::Notification => State::Waiting,
+        HookKind::Stop => State::Done,
+        HookKind::Other(_) => return,
+    };
+    let e = map.entry(ev.session.clone()).or_insert(ClaudeSession {
+        state: next,
+        since: ev.ts,
+        last: ev.ts,
+        account: None,
+    });
+    if e.state != next {
+        e.state = next;
+        e.since = ev.ts;
+    }
+    e.last = e.last.max(ev.ts);
+    if ev.account.is_some() {
+        e.account = ev.account.clone();
+    }
+}
+
+/// A title the device can draw: first line, ASCII, trimmed to [`TITLE_MAX`].
+pub fn clean_title(s: &str) -> String {
+    let line = s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let mut out = String::new();
+    for c in line.chars() {
+        let c = match c {
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201c}' | '\u{201d}' => '"',
+            '\u{2013}' | '\u{2014}' => '-',
+            '\t' => ' ',
+            c if c.is_ascii() && !c.is_ascii_control() => c,
+            _ => continue,
+        };
+        out.push(c);
+    }
+    let out = out.trim().to_owned();
+    if out.chars().count() > TITLE_MAX {
+        let cut: String = out.chars().take(TITLE_MAX - 3).collect();
+        format!("{}...", cut.trim_end())
+    } else {
+        out
+    }
+}
+
+/// The last directory name of a path (`C:\Dev\BizTrakker` -> `BizTrakker`).
+fn folder_name(p: &str) -> String {
+    p.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or("").to_owned()
+}
+
+/// Read up to `n` bytes from the end of a file.
+fn read_tail(path: &Path, n: u64) -> Option<String> {
+    let mut f = fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(n))).ok()?;
+    let mut buf = Vec::new();
+    f.take(n).read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn read_head(path: &Path, n: u64) -> Option<String> {
+    let f = fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    f.take(n).read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// The value of the last `"key":"..."` in `s` (JSON string, unescaped).
+fn last_string_field(s: &str, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\":\"");
+    // Parse one JSON string from its opening quote; what follows is ignored.
+    let at = s.rfind(&pat)? + pat.len() - 1;
+    serde_json::Deserializer::from_str(&s[at..]).into_iter::<String>().next()?.ok()
+}
+
+/// A Claude transcript's title: its last `customTitle`, else its folder.
+pub fn claude_title(transcript: &Path) -> Option<String> {
+    let tail = read_tail(transcript, 256 * 1024)?;
+    if let Some(t) = last_string_field(&tail, "customTitle").filter(|t| !t.trim().is_empty()) {
+        return Some(clean_title(&t));
+    }
+    let head = read_head(transcript, 64 * 1024).unwrap_or_default();
+    let cwd = last_string_field(&head, "cwd").or_else(|| last_string_field(&tail, "cwd"))?;
+    Some(clean_title(&folder_name(&cwd)))
+}
+
+/// Codex `agent-status` record.
+#[derive(Debug, serde::Deserialize)]
+struct CodexStatus {
+    status: String,
+    #[serde(rename = "sessionId")]
+    session_id: String,
+    #[serde(default)]
+    cwd: String,
+    #[serde(rename = "updatedAt")]
+    updated_at: String,
+}
+
+/// Codex thread names by id, from `session_index.jsonl` (the last one wins).
+pub fn codex_names(index: &str) -> HashMap<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Line {
+        id: String,
+        thread_name: Option<String>,
+    }
+    let mut out = HashMap::new();
+    for line in index.lines() {
+        if let Ok(l) = serde_json::from_str::<Line>(line) {
+            if let Some(n) = l.thread_name.filter(|n| !n.trim().is_empty()) {
+                out.insert(l.id, n);
+            }
+        }
+    }
+    out
+}
+
+/// One Codex status file as an agent (unfiltered by age).
+pub fn codex_agent(json: &str, names: &HashMap<String, String>) -> Option<Agent> {
+    let s: CodexStatus = serde_json::from_str(json).ok()?;
+    let state = match s.status.as_str() {
+        "busy" => State::Working,
+        "waiting" => State::Waiting,
+        "idle" => State::Done,
+        _ => return None,
+    };
+    let at = chrono::DateTime::parse_from_rfc3339(&s.updated_at).ok()?.timestamp();
+    let title = names.get(&s.session_id).map(|n| clean_title(n)).filter(|t| !t.is_empty())
+        .unwrap_or_else(|| clean_title(&folder_name(&s.cwd)));
+    Some(Agent { tool: Tool::Codex, id: s.session_id, title, state, since: at, last: at })
+}
+
+/// Waiting first, then working, then done; newest first within each.
+pub fn rank(agents: &mut Vec<Agent>, now: i64) {
+    agents.retain(|a| now - a.last <= a.state.keep_for());
+    agents.sort_by(|a, b| a.state.order().cmp(&b.state.order()).then(b.since.cmp(&a.since)));
+    agents.truncate(MAX_ROWS);
+}
+
+/// The `ag` write. `chime`: a session newly waits or finishes.
+pub fn to_json(agents: &[Agent], now: i64, chime: bool, jump: bool) -> String {
+    let rows: Vec<serde_json::Value> = agents
+        .iter()
+        .map(|a| serde_json::json!([a.tool.code(), a.state.code(), ((now - a.since).max(0) / 60), a.title]))
+        .collect();
+    let mut v = serde_json::json!({ "ag": rows });
+    if chime {
+        v["c"] = 1.into();
+    }
+    if jump {
+        v["j"] = 1.into();
+    }
+    v.to_string()
+}
+
+/// What changed since the last look: a session newly waiting (`jump`) and
+/// whether to chime. Claude's own waits already chime through the alert.
+pub fn changes(prev: &HashMap<(Tool, String), State>, now: &[Agent]) -> (bool, bool) {
+    let mut chime = false;
+    let mut jump = false;
+    for a in now {
+        let was = prev.get(&(a.tool, a.id.clone())).copied();
+        if was == Some(a.state) {
+            continue;
+        }
+        match a.state {
+            State::Waiting => {
+                jump = true;
+                chime |= a.tool == Tool::Codex;
+            }
+            State::Done if was.is_some() => chime = true,
+            _ => {}
+        }
+    }
+    (chime, jump)
+}
+
+/// Follows both sources; [`Tracker::poll`] returns the ranked sessions.
+pub struct Tracker {
+    tail: EventTail,
+    claude: HashMap<String, ClaudeSession>,
+    titles: HashMap<String, (String, Option<SystemTime>)>,
+    codex_home: Option<PathBuf>,
+    codex_names: HashMap<String, String>,
+    codex_names_at: Option<SystemTime>,
+    home: PathBuf,
+    prev: Option<HashMap<(Tool, String), State>>,
+}
+
+impl Tracker {
+    /// Follow `events_log` from now, seeded with its recent history.
+    pub fn new(events_log: &Path, home: &Path) -> Self {
+        let (tail, seed) = EventTail::open(events_log);
+        let mut claude = HashMap::new();
+        for ev in &seed {
+            apply_event(&mut claude, ev);
+        }
+        let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from).or_else(|| Some(home.join(".codex")));
+        Tracker {
+            tail,
+            claude,
+            titles: HashMap::new(),
+            codex_home,
+            codex_names: HashMap::new(),
+            codex_names_at: None,
+            home: home.to_path_buf(),
+            prev: None,
+        }
+    }
+
+    fn claude_title(&mut self, id: &str, account: Option<&Path>) -> String {
+        let config = account.map(Path::to_path_buf).unwrap_or_else(|| self.home.join(".claude"));
+        let projects = config.join("projects");
+        let file = format!("{id}.jsonl");
+        let path = fs::read_dir(&projects)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|d| d.path().join(&file))
+            .find(|p| p.is_file());
+        let Some(path) = path else { return "Claude session".into() };
+        let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if let Some((t, at)) = self.titles.get(id) {
+            if *at == mtime {
+                return t.clone();
+            }
+        }
+        let t = claude_title(&path).filter(|t| !t.is_empty()).unwrap_or_else(|| "Claude session".into());
+        self.titles.insert(id.to_owned(), (t.clone(), mtime));
+        t
+    }
+
+    fn codex(&mut self) -> Vec<Agent> {
+        let Some(home) = self.codex_home.clone() else { return Vec::new() };
+        let index = home.join("session_index.jsonl");
+        let at = fs::metadata(&index).and_then(|m| m.modified()).ok();
+        if at != self.codex_names_at {
+            self.codex_names = fs::read_to_string(&index).map(|s| codex_names(&s)).unwrap_or_default();
+            self.codex_names_at = at;
+        }
+        let cutoff = SystemTime::now() - std::time::Duration::from_secs(WAITING_FOR as u64);
+        fs::read_dir(home.join("agent-status"))
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|d| d.metadata().and_then(|m| m.modified()).is_ok_and(|t| t >= cutoff))
+            .filter_map(|d| fs::read_to_string(d.path()).ok())
+            .filter_map(|s| codex_agent(&s, &self.codex_names))
+            .collect()
+    }
+
+    /// The sessions to show, plus (chime, jump) for this look.
+    pub fn poll(&mut self, now: i64) -> (Vec<Agent>, bool, bool) {
+        for ev in self.tail.poll() {
+            apply_event(&mut self.claude, &ev);
+        }
+        self.claude.retain(|_, s| now - s.last <= WAITING_FOR);
+        let live: Vec<(String, ClaudeSession)> = self
+            .claude
+            .iter()
+            .filter(|(_, s)| now - s.last <= s.state.keep_for())
+            .map(|(k, s)| (k.clone(), s.clone()))
+            .collect();
+        let mut agents: Vec<Agent> = live
+            .into_iter()
+            .map(|(id, s)| Agent {
+                tool: Tool::Claude,
+                title: self.claude_title(&id, s.account.as_deref()),
+                id,
+                state: s.state,
+                since: s.since,
+                last: s.last,
+            })
+            .collect();
+        agents.extend(self.codex());
+        rank(&mut agents, now);
+        let (chime, jump) = match &self.prev {
+            Some(prev) => changes(prev, &agents),
+            None => (false, false),
+        };
+        let seen: HashSet<_> = agents.iter().map(|a| (a.tool, a.id.clone())).collect();
+        let mut prev = self.prev.take().unwrap_or_default();
+        prev.retain(|k, _| seen.contains(k));
+        for a in &agents {
+            prev.insert((a.tool, a.id.clone()), a.state);
+        }
+        self.prev = Some(prev);
+        (agents, chime, jump)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::parse_line;
+
+    fn feed(lines: &[&str]) -> HashMap<String, ClaudeSession> {
+        let mut m = HashMap::new();
+        for l in lines {
+            apply_event(&mut m, &parse_line(l).unwrap());
+        }
+        m
+    }
+
+    #[test]
+    fn claude_states_follow_the_hooks() {
+        let m = feed(&["100 UserPromptSubmit a", "110 PostToolUse a", "120 Notification a"]);
+        assert_eq!(m["a"].state, State::Waiting);
+        assert_eq!(m["a"].since, 120);
+        let m = feed(&["100 UserPromptSubmit a", "150 PostToolUse a"]);
+        assert_eq!((m["a"].state, m["a"].since, m["a"].last), (State::Working, 100, 150));
+        // The idle nudge after Stop keeps it done.
+        let m = feed(&["100 UserPromptSubmit a", "200 Stop a", "260 Notification a"]);
+        assert_eq!((m["a"].state, m["a"].since), (State::Done, 200));
+        let m = feed(&["100 PreToolUse b", "130 PostToolUse b"]);
+        assert_eq!(m["b"].state, State::Working);
+    }
+
+    #[test]
+    fn titles_are_ascii_and_short() {
+        assert_eq!(clean_title("Fix \u{201c}login\u{201d} \u{2014} now"), "Fix \"login\" - now");
+        assert_eq!(clean_title("\n  Act as the implementation sub-agent for this task.\nmore"), "Act as the implementation s...");
+        assert_eq!(clean_title("Clawdmeter: Claude + Codex"), "Clawdmeter: Claude + Codex");
+    }
+
+    #[test]
+    fn last_field_unescapes() {
+        let s = r#"{"customTitle":"old"} {"customTitle":"New \"one\""}"#;
+        assert_eq!(last_string_field(s, "customTitle").as_deref(), Some("New \"one\""));
+        assert_eq!(folder_name("C:\\Dev\\BizTrakker\\"), "BizTrakker");
+    }
+
+    #[test]
+    fn codex_status_reads() {
+        let names = codex_names("{\"id\":\"x\",\"thread_name\":\"Scan commits\",\"updated_at\":\"t\"}\n");
+        let a = codex_agent(r#"{"status":"waiting","sessionId":"x","cwd":"C:\\Dev\\B","event":"PermissionRequest","updatedAt":"2026-11-30T13:13:26.7-06:00"}"#, &names).unwrap();
+        assert_eq!((a.state, a.title.as_str()), (State::Waiting, "Scan commits"));
+        let b = codex_agent(r#"{"status":"busy","sessionId":"y","cwd":"C:\\Dev\\B","updatedAt":"2026-11-30T13:13:26Z"}"#, &names).unwrap();
+        assert_eq!((b.state, b.title.as_str()), (State::Working, "B"));
+    }
+
+    fn ag(tool: Tool, id: &str, state: State, since: i64) -> Agent {
+        Agent { tool, id: id.into(), title: id.into(), state, since, last: since }
+    }
+
+    #[test]
+    fn rank_orders_and_drops_stale() {
+        let now = 10_000;
+        let mut v = vec![
+            ag(Tool::Claude, "done", State::Done, now - 60),
+            ag(Tool::Codex, "work", State::Working, now - 30),
+            ag(Tool::Claude, "wait", State::Waiting, now - 600),
+            ag(Tool::Claude, "old", State::Done, now - DONE_FOR - 1),
+        ];
+        rank(&mut v, now);
+        let ids: Vec<_> = v.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["wait", "work", "done"]);
+        let j = to_json(&v, now, true, false);
+        assert_eq!(j, r#"{"ag":[["cl","w",10,"wait"],["cx","r",0,"work"],["cl","d",1,"done"]],"c":1}"#);
+        assert!(j.len() < 500);
+    }
+
+    #[test]
+    fn changes_chime_and_jump() {
+        let mut prev = HashMap::new();
+        prev.insert((Tool::Codex, "a".to_string()), State::Working);
+        prev.insert((Tool::Claude, "b".to_string()), State::Working);
+        let now = vec![ag(Tool::Codex, "a", State::Waiting, 0), ag(Tool::Claude, "b", State::Working, 0)];
+        assert_eq!(changes(&prev, &now), (true, true));
+        let now = vec![ag(Tool::Claude, "b", State::Waiting, 0)];
+        assert_eq!(changes(&prev, &now), (false, true));
+        let now = vec![ag(Tool::Claude, "b", State::Done, 0)];
+        assert_eq!(changes(&prev, &now), (true, false));
+        // A session first seen already done doesn't chime.
+        let now = vec![ag(Tool::Claude, "new", State::Done, 0)];
+        assert_eq!(changes(&prev, &now), (false, false));
+    }
+}

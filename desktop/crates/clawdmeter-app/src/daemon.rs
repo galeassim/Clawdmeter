@@ -35,6 +35,9 @@ const LINK_CHECK_EVERY: i64 = 5;
 /// or at least this often (s) as a keep-alive.
 const MULTI_EVERY: i64 = 20;
 const MULTI_KEEPALIVE: i64 = 60;
+/// Agents (`ag`) check interval (s); sent on change, or this often.
+const AGENTS_EVERY: i64 = 3;
+const AGENTS_KEEPALIVE: i64 = 60;
 
 /// Requests from the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,6 +235,10 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
     // The last `mp` write: its JSON and when it went out.
     let mut multi_sent: Option<(String, i64)> = None;
     let mut multi_checked = 0;
+    // Claude and Codex sessions for the agents view, and the last `ag` write.
+    let mut agents = clawdmeter_core::agents::Tracker::new(&paths.events_log(), &paths.home);
+    let mut agents_sent: Option<(String, i64)> = None;
+    let mut agents_checked = 0;
     let mut ticker = tokio::time::interval(TICK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -392,6 +399,7 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
                     engine.on_connected();
                     multi_sent = None;
                     multi_checked = 0;
+                    agents_sent = None;
                 }
                 Ok(Err(e)) => {
                     link_state = match &e {
@@ -485,9 +493,31 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
                     if due {
                         log::info!("All providers: {json}");
                         match l.write(json.as_bytes()).await {
-                            Ok(()) => multi_sent = Some((json, now)),
+                            Ok(()) => {
+                                multi_sent = Some((json, now));
+                                wrote_main = true;
+                            }
                             Err(e) => log::warn!("all-providers write failed: {e}"),
                         }
+                    }
+                }
+            }
+        }
+
+        // ---- agents ----
+        if let Some(l) = &link {
+            if !wrote_main && now - agents_checked >= AGENTS_EVERY {
+                agents_checked = now;
+                let (list, chime, jump) = agents.poll(now);
+                let json = clawdmeter_core::agents::to_json(&list, now, chime, jump);
+                let due = chime
+                    || jump
+                    || agents_sent.as_ref().is_none_or(|(j, at)| *j != json || now - at >= AGENTS_KEEPALIVE);
+                if due && json.len() <= MAX_WRITE {
+                    log::debug!("Agents: {json}");
+                    match l.write(json.as_bytes()).await {
+                        Ok(()) => agents_sent = Some((json, now)),
+                        Err(e) => log::warn!("agents write failed: {e}"),
                     }
                 }
             }
@@ -632,6 +662,8 @@ pub fn once(paths: &Paths) -> i32 {
     if let Some(json) = multi_json(Some(&engine), now) {
         println!("All providers: {json}");
     }
+    let (list, _, _) = clawdmeter_core::agents::Tracker::new(&paths.events_log(), &paths.home).poll(now);
+    println!("Agents: {}", clawdmeter_core::agents::to_json(&list, now, false, false));
     if ok {
         0
     } else {

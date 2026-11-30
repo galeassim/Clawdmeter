@@ -1,4 +1,5 @@
 #include "ui_multi.h"
+#include "agents.h"
 #include <Arduino.h>
 #include <lvgl.h>
 #include <stdio.h>
@@ -59,6 +60,21 @@ static int         W, H;
 static int         header_h;   // the classic header's bottom (Clawd, clock, battery)
 
 static const char* const NAMES[MP_COUNT] = { "Claude", "Codex", "Gemini" };
+
+// The agents page: focus == AGENTS_PAGE, after the three providers.
+#define AGENTS_PAGE MP_COUNT
+struct AgentRowW {
+    lv_obj_t* dot;
+    lv_obj_t* tool;
+    lv_obj_t* title;
+    lv_obj_t* age;
+};
+static lv_obj_t*  ag_box;
+static lv_obj_t*  ag_pill;
+static lv_obj_t*  ag_sum;
+static lv_obj_t*  ag_none;
+static AgentRowW  ag_rows[AGENTS_MAX];
+static AgentsData ag;
 
 static lv_obj_t* plain(lv_obj_t* parent) {
     lv_obj_t* o = lv_obj_create(parent);
@@ -134,6 +150,32 @@ void multi_view_init(void) {
         lv_obj_set_style_border_width(r.box, 3, 0);
         lv_obj_set_style_border_opa(r.box, LV_OPA_TRANSP, 0);
         for (MeterW& m : r.m) make_meter(r.box, &m);
+    }
+    ag_box = plain(root);
+    lv_obj_set_style_bg_opa(ag_box, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(ag_box, ML.row_h / 7, 0);
+    lv_obj_add_flag(ag_box, LV_OBJ_FLAG_HIDDEN);
+    ag_pill = plain(ag_box);
+    lv_obj_set_size(ag_pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(ag_pill, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(ag_pill, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_hor(ag_pill, 12, 0);
+    lv_obj_set_style_pad_ver(ag_pill, 3, 0);
+    lv_obj_set_pos(ag_pill, ML.inner_pad, ML.inner_pad);
+    lv_label_set_text(text(ag_pill, &font_styrene_20), "Agents");
+    ag_sum = text(ag_box, &font_styrene_20);
+    lv_obj_set_style_text_align(ag_sum, LV_TEXT_ALIGN_RIGHT, 0);
+    ag_none = text(ag_box, &font_styrene_20);
+    lv_label_set_text(ag_none, "No active sessions");
+    for (AgentRowW& a : ag_rows) {
+        a.dot = plain(ag_box);
+        lv_obj_set_style_bg_opa(a.dot, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(a.dot, LV_RADIUS_CIRCLE, 0);
+        a.tool = text(ag_box, &font_styrene_16);
+        a.title = text(ag_box, &font_styrene_20);
+        lv_label_set_long_mode(a.title, LV_LABEL_LONG_DOT);
+        a.age = text(ag_box, &font_styrene_16);
+        lv_obj_set_style_text_align(a.age, LV_TEXT_ALIGN_RIGHT, 0);
     }
 }
 
@@ -350,9 +392,89 @@ static int draw_row(int i, int full_h) {
                           "left this 5-hour", -1, MULTI_5H_MIN) + bottom_pad;
     }
 }
+static lv_color_t agent_color(AgentState s) {
+    return s == AG_WAITING ? THEME_AMBER : s == AG_WORKING ? THEME_GREEN : THEME_DIM;
+}
+
+// The agents page in a box h tall: a summary, then one line per session.
+static void draw_agents(int h) {
+    const int bw = W - 2 * ML.pad;
+    const int iw = bw - 2 * ML.inner_pad;
+    lv_obj_set_style_bg_color(ag_box, THEME_PANEL, 0);
+    lv_obj_set_style_bg_color(ag_pill, THEME_BAR_BG, 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(ag_pill, 0), THEME_TEXT, 0);
+    int n[3] = { 0, 0, 0 };
+    for (int i = 0; i < ag.count; i++) n[ag.rows[i].state]++;
+    char buf[64] = "";
+    int len = 0;
+    if (n[AG_WAITING]) len += snprintf(buf + len, sizeof buf - len, "%d waiting", n[AG_WAITING]);
+    if (n[AG_WORKING]) len += snprintf(buf + len, sizeof buf - len, "%s%d working", len ? ", " : "", n[AG_WORKING]);
+    if (!len && n[AG_DONE]) snprintf(buf, sizeof buf, "%d done", n[AG_DONE]);
+    lv_label_set_text(ag_sum, buf);
+    lv_obj_set_style_text_color(ag_sum, n[AG_WAITING] ? THEME_AMBER : THEME_DIM, 0);
+    lv_obj_set_width(ag_sum, iw * 2 / 3);
+    lv_obj_set_pos(ag_sum, ML.inner_pad + iw - iw * 2 / 3, ML.inner_pad + 3);
+
+    const int top = ML.inner_pad + font_styrene_20.line_height + 14;
+    const int room = h - top - ML.inner_pad;
+    int line = ag.count ? room / ag.count : 0;
+    if (line > 52) line = 52;
+    if (ag.count == 0) {
+        lv_obj_clear_flag(ag_none, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_text_color(ag_none, THEME_DIM, 0);
+        lv_obj_set_pos(ag_none, ML.inner_pad, top);
+    } else {
+        lv_obj_add_flag(ag_none, LV_OBJ_FLAG_HIDDEN);
+    }
+    const int dot = 14, tool_w = 34, age_w = 64;
+    const int tf = font_styrene_20.line_height, sf = font_styrene_16.line_height;
+    for (int i = 0; i < AGENTS_MAX; i++) {
+        AgentRowW& w = ag_rows[i];
+        lv_obj_t* parts[] = { w.dot, w.tool, w.title, w.age };
+        if (i >= ag.count) {
+            for (lv_obj_t* o : parts) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        for (lv_obj_t* o : parts) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+        const AgentRow& a = ag.rows[i];
+        const int y = top + i * line;
+        lv_obj_set_size(w.dot, dot, dot);
+        lv_obj_set_pos(w.dot, ML.inner_pad, y + (tf - dot) / 2);
+        lv_obj_set_style_bg_color(w.dot, agent_color(a.state), 0);
+        lv_obj_set_style_bg_opa(w.dot, LV_OPA_COVER, 0);
+        int x = ML.inner_pad + dot + 10;
+        lv_label_set_text(w.tool, a.codex ? "CX" : "CL");
+        lv_obj_set_style_text_color(w.tool, a.codex ? THEME_TEXT : THEME_ACCENT, 0);
+        lv_obj_set_pos(w.tool, x, y + (tf - sf) / 2 + 1);
+        x += tool_w;
+        lv_label_set_text(w.title, a.title[0] ? a.title : "(untitled)");
+        lv_obj_set_style_text_color(w.title, a.state == AG_DONE ? THEME_DIM : THEME_TEXT, 0);
+        lv_obj_set_width(w.title, ML.inner_pad + iw - age_w - 8 - x);
+        lv_obj_set_pos(w.title, x, y);
+        agents_fmt_age(a.minutes, buf, sizeof buf);
+        lv_label_set_text(w.age, buf);
+        lv_obj_set_style_text_color(w.age, a.state == AG_WAITING ? THEME_AMBER : THEME_DIM, 0);
+        lv_obj_set_width(w.age, age_w);
+        lv_obj_set_pos(w.age, ML.inner_pad + iw - age_w, y + (tf - sf) / 2 + 1);
+    }
+}
+
 static void relayout(void) {
     if (!root || !have_data) return;
     lv_obj_set_style_bg_color(root, THEME_BG, 0);
+    if (focus == AGENTS_PAGE) {
+        const int y0 = header_h + ML.gap;
+        const int h = H - ML.pad - y0;
+        lv_obj_set_pos(root, 0, header_h);
+        lv_obj_set_size(root, W, H - header_h);
+        for (int i = 0; i < MP_COUNT; i++) lv_obj_add_flag(rows[i].box, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(ag_box, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_pos(ag_box, ML.pad, y0 - header_h);
+        lv_obj_set_size(ag_box, W - 2 * ML.pad, h);
+        draw_agents(h);
+        return;
+    }
+    lv_obj_add_flag(ag_box, LV_OBJ_FLAG_HIDDEN);
     if (focus >= 0) {
         // One provider under the header, the box filling the rest.
         const int y0 = header_h + ML.gap;
@@ -424,6 +546,11 @@ void multi_view_tick(void) {
         flash_on = phase;
         for (int i = 0; i < MP_COUNT; i++)
             if (low[i]) lv_obj_set_style_border_opa(rows[i].box, phase ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        // Waiting sessions' dots blink on the agents page.
+        if (focus == AGENTS_PAGE)
+            for (int i = 0; i < ag.count; i++)
+                if (ag.rows[i].state == AG_WAITING)
+                    lv_obj_set_style_bg_opa(ag_rows[i].dot, phase ? LV_OPA_COVER : LV_OPA_30, 0);
     }
     if (show == shown) return;
     shown = show;
@@ -441,8 +568,9 @@ bool multi_view_visible(void) { return shown; }
 void multi_view_cycle(int step) {
     if (!root) return;
     enabled = true;
-    // -1 (all), 0 Claude, 1 Codex, 2 Gemini, round and round.
-    focus = (focus + 1 + step + 2 * (MP_COUNT + 1)) % (MP_COUNT + 1) - 1;
+    // -1 (all), 0 Claude, 1 Codex, 2 Gemini, 3 agents, round and round.
+    const int pages = MP_COUNT + 2;
+    focus = (focus + 1 + step + 2 * pages) % pages - 1;
     relayout();
     multi_view_tick();
 }
@@ -462,4 +590,16 @@ bool multi_view_tap(int x, int y) {
     }
     relayout();
     return true;
+}
+
+void multi_view_agents(const AgentsData* d) {
+    if (!root || !d || !d->valid) return;
+    ag = *d;
+    if (d->jump) {
+        focus = AGENTS_PAGE;
+        enabled = true;
+        Serial.println("allview: a session is waiting, agents page");
+    }
+    if (focus == AGENTS_PAGE) relayout();
+    multi_view_tick();
 }

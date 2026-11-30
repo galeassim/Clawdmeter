@@ -23,6 +23,7 @@
 
 #![warn(missing_docs)]
 
+pub mod agents;
 pub mod attention;
 pub mod autostart;
 pub mod backoff;
