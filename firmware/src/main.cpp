@@ -262,10 +262,11 @@ static void check_serial_cmd() {
 // reset line). Called exactly once at the start of setup().
 extern "C" void board_init(void);
 
-// Swipes on the panel: left or right flips between the all-providers view and
-// the classic meters, down steps the brightness (up stays Clawd's peek).
+// Swipes on the panel: left or right steps the all-providers view (all three,
+// Claude, Codex, Gemini), down steps the brightness (up stays Clawd's peek).
 static void on_swipe(SwipeDir d) {
-    if (d == SWIPE_LEFT || d == SWIPE_RIGHT) multi_view_toggle();
+    if (d == SWIPE_LEFT) multi_view_cycle(1);
+    else if (d == SWIPE_RIGHT) multi_view_cycle(-1);
     else if (d == SWIPE_DOWN) brightness_cycle();
 }
 
@@ -324,6 +325,7 @@ void setup() {
     ui_update_battery(power_hal_battery_pct(), power_hal_is_charging(), power_hal_is_vbus_in());
     director_init();    // rooms + beats; boots on the meters (home)
     director_set_swipe_cb(on_swipe);
+    director_set_tap_filter(multi_view_tap);
     multi_view_init();  // the all-providers rows, above the meters
     clawd_prefs_init();  // the saved device settings, before the app says otherwise
 

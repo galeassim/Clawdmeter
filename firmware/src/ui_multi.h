@@ -14,3 +14,8 @@ void multi_view_update(const MultiData* d);   // a parsed `mp` write
 void multi_view_tick(void);                   // each loop: shows or hides it
 void multi_view_toggle(void);
 bool multi_view_visible(void);
+// Steps the view: all three, Claude, Codex, Gemini (step +1 or -1), turning it on.
+void multi_view_cycle(int step);
+// A tap at (x, y) while shown: on a row it goes full screen, in full screen it
+// goes back to all three. False when the tap isn't the view's (the header).
+bool multi_view_tap(int x, int y);

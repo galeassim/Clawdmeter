@@ -35,7 +35,7 @@ struct RowW {
     lv_obj_t* pill_lbl;
     lv_obj_t* extra;
     lv_obj_t* none;
-    MeterW    m[2];
+    MeterW    m[3];   // [2]: Fable, in the full-screen view
 };
 
 static MultiLayout ML;
@@ -46,6 +46,7 @@ static uint32_t    last_ms;
 static bool        have_data;
 static bool        enabled = true;
 static bool        shown;
+static int         focus = -1;   // a provider shown full screen, -1: all three
 static int         W, H;
 static int         header_h;   // the classic header's bottom (Clawd, clock, battery)
 
@@ -209,7 +210,8 @@ static int draw_meter(MeterW* m, int x, int y, int w, bool wide, int used, int32
 }
 
 // Draws row i and returns the height its content needs.
-static int draw_row(int i) {
+// full_h > 0: the full-screen view, the box that tall.
+static int draw_row(int i, int full_h) {
     RowW& r = rows[i];
     const MultiRow& d = last.rows[i];
     const int bw = W - 2 * ML.pad;
@@ -237,44 +239,80 @@ static int draw_row(int i) {
     lv_obj_set_style_opa(r.box, stale ? STALE_ROW_OPA : LV_OPA_COVER, 0);
 
     const int top = ML.inner_pad + font_styrene_20.line_height + 10;   // under the pill
+    const int bottom_pad = ML.inner_pad + 4;
+    for (MeterW& m : r.m) hide_meter(&m);
     if (!d.present) {
-        hide_meter(&r.m[0]);
-        hide_meter(&r.m[1]);
         lv_obj_clear_flag(r.none, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_style_text_color(r.none, THEME_DIM, 0);
         lv_obj_set_pos(r.none, ML.inner_pad, top);
-        return top + font_styrene_20.line_height + ML.inner_pad;
+        return top + font_styrene_20.line_height + bottom_pad;
     }
     lv_obj_add_flag(r.none, LV_OBJ_FLAG_HIDDEN);
     const bool has_s = d.session_pct >= 0, has_w = d.weekly_pct >= 0;
+    if (full_h > 0) {
+        // Full screen: every window as its own wide meter, Fable included,
+        // spread down the box.
+        struct { int used; int32_t reset; const char* what; } ms[3];
+        int n = 0;
+        if (has_s) ms[n++] = { d.session_pct, d.session_reset, "left this 5-hour" };
+        if (has_w) ms[n++] = { d.weekly_pct, d.weekly_reset, "left this week" };
+        if (d.fable_pct >= 0) ms[n++] = { d.fable_pct, d.weekly_reset, "Fable this week" };
+        int y = top, gap = 14;
+        for (int k = 0; k < n; k++) {
+            const int b = draw_meter(&r.m[k], ML.inner_pad, y, iw, true, ms[k].used, ms[k].reset, ms[k].what, -1);
+            if (k == 0 && n > 1) {   // every meter is this tall: share the spare height between them
+                const int mh = b - top;
+                gap = (full_h - top - bottom_pad - n * mh) / n;
+                if (gap < 14) gap = 14;
+                if (gap > 48) gap = 48;
+                y = top + gap / 2;
+                draw_meter(&r.m[k], ML.inner_pad, y, iw, true, ms[k].used, ms[k].reset, ms[k].what, -1);
+                y += mh + gap;
+            } else {
+                y = b + gap;
+            }
+        }
+        return full_h;
+    }
     if (has_s && has_w) {
         const int hw = (iw - 16) / 2;
         const int b0 = draw_meter(&r.m[0], ML.inner_pad, top, hw, false, d.session_pct, d.session_reset,
                                   "5-hour", -1);
         const int b1 = draw_meter(&r.m[1], ML.inner_pad + hw + 16, top, hw, false, d.weekly_pct,
                                   d.weekly_reset, "weekly", d.fable_pct);
-        return (b0 > b1 ? b0 : b1) + ML.inner_pad;
+        return (b0 > b1 ? b0 : b1) + bottom_pad;
     } else if (has_w) {
-        const int b = draw_meter(&r.m[0], ML.inner_pad, top, iw, true, d.weekly_pct, d.weekly_reset,
-                                 "left this week", d.fable_pct);
-        hide_meter(&r.m[1]);
-        return b + ML.inner_pad;
+        return draw_meter(&r.m[0], ML.inner_pad, top, iw, true, d.weekly_pct, d.weekly_reset,
+                          "left this week", d.fable_pct) + bottom_pad;
     } else {
-        const int b = draw_meter(&r.m[0], ML.inner_pad, top, iw, true, d.session_pct, d.session_reset,
-                                 "left this 5-hour", -1);
-        hide_meter(&r.m[1]);
-        return b + ML.inner_pad;
+        return draw_meter(&r.m[0], ML.inner_pad, top, iw, true, d.session_pct, d.session_reset,
+                          "left this 5-hour", -1) + bottom_pad;
     }
 }
 
-void multi_view_update(const MultiData* d) {
-    if (!root || !d || !d->valid) return;
-    last = *d;
-    have_data = true;
-    last_ms = lv_tick_get();
+static void relayout(void) {
+    if (!root || !have_data) return;
     lv_obj_set_style_bg_color(root, THEME_BG, 0);
+    if (focus >= 0) {
+        // One provider under the header, the box filling the rest.
+        const int y0 = header_h + ML.gap;
+        const int h = H - ML.pad - y0;
+        lv_obj_set_pos(root, 0, header_h);
+        lv_obj_set_size(root, W, H - header_h);
+        for (int i = 0; i < MP_COUNT; i++) {
+            if (i != focus) { lv_obj_add_flag(rows[i].box, LV_OBJ_FLAG_HIDDEN); continue; }
+            lv_obj_clear_flag(rows[i].box, LV_OBJ_FLAG_HIDDEN);
+            draw_row(i, h);
+            lv_obj_set_pos(rows[i].box, ML.pad, y0 - header_h);
+            lv_obj_set_height(rows[i].box, h);
+        }
+        return;
+    }
     int need[MP_COUNT], total = 2 * ML.gap;
-    for (int i = 0; i < MP_COUNT; i++) total += need[i] = draw_row(i);
+    for (int i = 0; i < MP_COUNT; i++) {
+        lv_obj_clear_flag(rows[i].box, LV_OBJ_FLAG_HIDDEN);
+        total += need[i] = draw_row(i, 0);
+    }
     // Each row is as tall as its content. Under the classic header when the
     // three fit there; else full screen. Spare height is shared out evenly.
     const int y0 = header_h + ML.gap + total + ML.pad <= H ? header_h + ML.gap : ML.pad;
@@ -288,6 +326,14 @@ void multi_view_update(const MultiData* d) {
         lv_obj_set_height(rows[i].box, need[i] + spare);
         y += need[i] + spare + ML.gap;
     }
+}
+
+void multi_view_update(const MultiData* d) {
+    if (!root || !d || !d->valid) return;
+    last = *d;
+    have_data = true;
+    last_ms = lv_tick_get();
+    relayout();
 }
 
 void multi_view_tick(void) {
@@ -305,3 +351,29 @@ void multi_view_toggle(void) {
 }
 
 bool multi_view_visible(void) { return shown; }
+
+void multi_view_cycle(int step) {
+    if (!root) return;
+    enabled = true;
+    // -1 (all), 0 Claude, 1 Codex, 2 Gemini, round and round.
+    focus = (focus + 1 + step + 2 * (MP_COUNT + 1)) % (MP_COUNT + 1) - 1;
+    relayout();
+    multi_view_tick();
+}
+
+bool multi_view_tap(int x, int y) {
+    (void)x;
+    if (!root || !shown) return false;
+    if (focus >= 0) {
+        focus = -1;                   // back to all three
+    } else {
+        const int ry = y - lv_obj_get_y(root);
+        for (int i = 0; i < MP_COUNT; i++) {
+            const int by = lv_obj_get_y(rows[i].box);
+            if (ry >= by && ry < by + lv_obj_get_height(rows[i].box)) focus = i;
+        }
+        if (focus < 0) return false;  // the header: the director has it
+    }
+    relayout();
+    return true;
+}
