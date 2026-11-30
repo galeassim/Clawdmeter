@@ -10,6 +10,7 @@
 #include "multi.h"
 #include "ui_multi.h"
 #include "ui_focus.h"
+#include "net.h"
 #include "ble.h"
 #include "performer.h"
 #include "mascot.h"
@@ -192,7 +193,8 @@ static void check_serial_cmd() {
         char c = Serial.read();
         if (c == '\n' || c == '\r') {
             cmd_buf[cmd_pos] = '\0';
-            if (strcmp(cmd_buf, "screenshot") == 0) send_screenshot();
+            if (net_serial_cmd(cmd_buf)) {}   // wifi ...
+            else if (strcmp(cmd_buf, "screenshot") == 0) send_screenshot();
             else if (strcmp(cmd_buf, "chime") == 0 || strcmp(cmd_buf, "buzz") == 0) sound_hal_chime();
             else if (strncmp(cmd_buf, "chime ", 6) == 0) {
                 // Dev tool for tuning a board's speaker: `chime <gain> [volume]`,
@@ -337,6 +339,8 @@ void setup() {
     lv_indev_set_read_cb(indev, my_touch_cb);
 
     ble_init();
+
+    net_init();   // Wi-Fi to the app, if a network is saved
     input_hal_init();
 
     theme_prefs_load();  // the saved palette, so the meters are built in it
@@ -505,6 +509,7 @@ void loop() {
     ui_tick_anim();
     multi_view_tick();
     ble_tick();
+    net_tick();
     power_hal_tick();
     imu_hal_tick();
     ui_focus_tick();
@@ -595,7 +600,8 @@ void loop() {
         touch_pair_tick();
     }
 
-    ble_state_t bs = ble_get_state();
+    // The app over Wi-Fi counts as connected for the header.
+    ble_state_t bs = net_client() ? BLE_STATE_CONNECTED : ble_get_state();
     if (bs != last_ble_state) {
         last_ble_state = bs;
         ui_update_ble_status(bs, ble_get_device_name(), ble_get_mac_address());
@@ -617,8 +623,9 @@ void loop() {
 
     check_serial_cmd();
 
-    if (ble_has_data()) {
-        const char* rx = ble_get_data();
+    // A write from the app, over Wi-Fi (net.h) or BLE.
+    const char* rx = net_has_data() ? net_get_data() : ble_has_data() ? ble_get_data() : nullptr;
+    if (rx) {
         // The all-providers write (multi.h) has its own view; it never
         // touches the main numbers, the rate math or Clawd.
         if (agents_is(rx)) {

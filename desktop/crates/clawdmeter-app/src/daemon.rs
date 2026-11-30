@@ -23,6 +23,8 @@ use clawdmeter_core::t3cache::{self, Source};
 use clawdmeter_core::usage;
 use clawdmeter_core::{unix_now, Engine, EngineStatus, HostClock, Paths, Settings, WriteKind};
 use tokio::sync::{mpsc, watch};
+
+use crate::net::{Link, NetLink};
 use tokio::task::JoinHandle;
 
 /// Loop tick: events reach the device within about this long.
@@ -31,6 +33,8 @@ const TICK: Duration = Duration::from_millis(500);
 const SETTINGS_EVERY: i64 = 5;
 /// Connection check interval (s).
 const LINK_CHECK_EVERY: i64 = 5;
+/// Seconds between looks for the device on Wi-Fi while on BLE.
+const NET_PROBE_EVERY: i64 = 60;
 /// All-providers (`mp`) check interval (s); it goes out when it changed,
 /// or at least this often (s) as a keep-alive.
 const MULTI_EVERY: i64 = 20;
@@ -148,7 +152,8 @@ fn note_missing_folders(paths: &Paths, engine: &mut Engine) {
 type PollResults = Vec<(PathBuf, probe::Polled)>;
 /// A Codex poll's results, and the reset-credit cache it carried.
 type CodexResults = (PollResults, CodexCache);
-type ConnectResult = Result<(DeviceLink, DeviceEvents), LinkError>;
+type ConnectResult = Result<(Link, DeviceEvents), LinkError>;
+type NetProbe = Option<(NetLink, DeviceEvents)>;
 
 /// Read each account of a poll plan: the probe, `/usage`, or a reading known
 /// without a call. The probe runs from `cwd` (the state dir).
@@ -217,7 +222,10 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
     engine.set_claude_found(claude.is_some());
     note_missing_folders(&paths, &mut engine);
 
-    let mut link: Option<DeviceLink> = None;
+    let mut link: Option<Link> = None;
+    // On BLE, a look for the device on Wi-Fi every NET_PROBE_EVERY.
+    let mut net_probe: Option<JoinHandle<NetProbe>> = None;
+    let mut net_tried = 0;
     let mut device_events: Option<DeviceEvents> = None;
     let mut connecting: Option<JoinHandle<ConnectResult>> = None;
     let mut polling: Option<JoinHandle<PollResults>> = None;
@@ -433,7 +441,34 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
                 link_state = LinkState::Connecting;
             }
             let (bt, cache, opts) = (bt.clone(), cache.clone(), link_opts.clone());
-            connecting = Some(tokio::spawn(async move { DeviceLink::open(&bt, &cache, &opts).await }));
+            connecting = Some(tokio::spawn(async move {
+                // Wi-Fi first: no range limit, and no pairing to lose.
+                if let Some((n, rx)) = NetLink::open(&crate::net::host()).await {
+                    return Ok((Link::Net(n), rx));
+                }
+                DeviceLink::open(&bt, &cache, &opts).await.map(|(l, rx)| (Link::Ble(l), rx))
+            }));
+        }
+        // The device joined Wi-Fi while on BLE: move over.
+        if link.as_ref().is_some_and(|l| !l.is_net()) && net_probe.is_none() && now - net_tried >= NET_PROBE_EVERY {
+            net_tried = now;
+            net_probe = Some(tokio::spawn(async { NetLink::open(&crate::net::host()).await }));
+        }
+        if net_probe.as_ref().is_some_and(JoinHandle::is_finished) {
+            if let Ok(Some((n, rx))) = net_probe.take().expect("checked").await {
+                if let Some(old) = link.take() {
+                    old.close().await;
+                }
+                let l = Link::Net(n);
+                log::info!("device on Wi-Fi ({}); moved off BLE", l.key());
+                link_state = LinkState::Connected { key: l.key().to_owned(), name: l.name().map(str::to_owned) };
+                link = Some(l);
+                device_events = Some(rx);
+                engine.on_connected();
+                multi_sent = None;
+                multi_checked = 0;
+                agents_sent = None;
+            }
         }
         if let Some(l) = &link {
             if now - last_link_check >= LINK_CHECK_EVERY {
@@ -535,8 +570,8 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
 /// Drop a link that stopped working. BlueZ still reports a zombie
 /// connected, so it is disconnected first (bounded at 5 s), or the next
 /// attempt would find it connected and reuse it.
-async fn drop_link(link: &mut Option<DeviceLink>) {
-    if let Some(l) = link.take().filter(DeviceLink::is_zombie) {
+async fn drop_link(link: &mut Option<Link>) {
+    if let Some(l) = link.take().filter(Link::is_zombie) {
         l.close().await;
     }
 }

@@ -8,6 +8,7 @@
 #include "host/ble_hs.h"
 #endif
 #include <Preferences.h>
+#include "net.h"
 
 #define DEVICE_NAME "Clawdmeter"
 
@@ -617,6 +618,7 @@ const char* ble_get_data(void) {
 }
 
 void ble_send_ack(void) {
+    net_send("{\"ack\":true}");
     if (state == BLE_STATE_CONNECTED && tx_char) {
         tx_char->setValue("{\"ack\":true}");
         tx_char->notify();
@@ -624,6 +626,7 @@ void ble_send_ack(void) {
 }
 
 void ble_send_nack(void) {
+    net_send("{\"err\":true}");
     if (state == BLE_STATE_CONNECTED && tx_char) {
         tx_char->setValue("{\"err\":true}");
         tx_char->notify();
@@ -631,6 +634,7 @@ void ble_send_nack(void) {
 }
 
 void ble_send_dismiss(void) {
+    net_send("{\"dismiss\":true}");
     if (state == BLE_STATE_CONNECTED && tx_char) {
         tx_char->setValue("{\"dismiss\":true}");
         tx_char->notify();
