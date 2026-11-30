@@ -220,6 +220,18 @@ struct CodexStatus {
     cwd: String,
     #[serde(rename = "updatedAt")]
     updated_at: String,
+    #[serde(rename = "transcriptPath", default)]
+    transcript_path: String,
+}
+
+/// Codex marks a session `waiting` on a permission request and never clears
+/// it when the request is answered: the next status write is the turn's
+/// Stop. A transcript line newer than the request means it was answered.
+/// Returns when, if so.
+pub fn answered_after(transcript_tail: &str, asked_at: i64) -> Option<i64> {
+    let ts = last_string_field(transcript_tail, "timestamp")?;
+    let at = chrono::DateTime::parse_from_rfc3339(&ts).ok()?.timestamp();
+    (at > asked_at + 2).then_some(at)
 }
 
 /// Codex thread names by id, from `session_index.jsonl` (the last one wins).
@@ -250,9 +262,18 @@ pub fn codex_agent(json: &str, names: &HashMap<String, String>) -> Option<Agent>
         _ => return None,
     };
     let at = chrono::DateTime::parse_from_rfc3339(&s.updated_at).ok()?.timestamp();
+    let mut state = state;
+    let mut last = at;
+    if state == State::Waiting && !s.transcript_path.is_empty() {
+        let path = s.transcript_path.trim_start_matches(r"\\?\");
+        if let Some(t) = read_tail(Path::new(path), 16 * 1024).and_then(|tail| answered_after(&tail, at)) {
+            state = State::Working;
+            last = t;
+        }
+    }
     let title = names.get(&s.session_id).map(|n| clean_title(n)).filter(|t| !t.is_empty())
         .unwrap_or_else(|| clean_title(&folder_name(&s.cwd)));
-    Some(Agent { tool: Tool::Codex, id: s.session_id, title, state, since: at, last: at })
+    Some(Agent { tool: Tool::Codex, id: s.session_id, title, state, since: at, last })
 }
 
 /// Waiting first, then working, then done; newest first within each.
@@ -464,6 +485,16 @@ mod tests {
         assert_eq!((a.state, a.title.as_str()), (State::Waiting, "Scan commits"));
         let b = codex_agent(r#"{"status":"busy","sessionId":"y","cwd":"C:\\Dev\\B","updatedAt":"2026-11-30T13:13:26Z"}"#, &names).unwrap();
         assert_eq!((b.state, b.title.as_str()), (State::Working, "B"));
+    }
+
+    #[test]
+    fn answered_permission_is_not_waiting() {
+        let asked = chrono::DateTime::parse_from_rfc3339("2026-11-30T14:29:03-06:00").unwrap().timestamp();
+        let later = "{\"timestamp\":\"2026-11-30T20:28:00Z\"}\n{\"timestamp\":\"2026-11-30T20:29:40.074Z\",\"type\":\"x\"}";
+        assert_eq!(answered_after(later, asked), Some(asked + 37));
+        let quiet = "{\"timestamp\":\"2026-11-30T20:29:03.5Z\"}";
+        assert_eq!(answered_after(quiet, asked), None);
+        assert_eq!(answered_after("", asked), None);
     }
 
     fn ag(tool: Tool, id: &str, state: State, since: i64) -> Agent {
