@@ -395,6 +395,29 @@ pub enum DeviceEvent {
     /// TX `{"dismiss":true}`: the alert ended on the device (a tap, or its
     /// own timeout).
     Dismissed,
+    /// TX `{"ans":<id>,"ok":<bool>}`: a permission prompt answered on the
+    /// device (see the app's `ask` module).
+    Answered {
+        /// The prompt's id.
+        id: u32,
+        /// Allow (true) or deny.
+        allow: bool,
+    },
+}
+
+/// `{"ans":<id>,"ok":<bool>}` (whitespace already removed).
+pub fn parse_answer(text: &str) -> Option<DeviceEvent> {
+    let rest = &text[text.find("\"ans\":")? + 6..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let id = digits.parse().ok()?;
+    let allow = if text.contains("\"ok\":true") {
+        true
+    } else if text.contains("\"ok\":false") {
+        false
+    } else {
+        return None;
+    };
+    Some(DeviceEvent::Answered { id, allow })
 }
 
 /// The device's events, in order.
@@ -410,7 +433,10 @@ pub fn device_event(uuid: Uuid, value: &[u8]) -> Option<DeviceEvent> {
         return None;
     }
     let text: String = std::str::from_utf8(value).ok()?.chars().filter(|c| !c.is_whitespace()).collect();
-    text.contains("\"dismiss\":true").then_some(DeviceEvent::Dismissed)
+    if text.contains("\"dismiss\":true") {
+        return Some(DeviceEvent::Dismissed);
+    }
+    parse_answer(&text)
 }
 
 /// An open GATT link.
@@ -863,6 +889,9 @@ mod tests {
         assert_eq!(device_event(TX_UUID, br#"{"dismiss":true}"#), Some(DeviceEvent::Dismissed));
         assert_eq!(device_event(TX_UUID, br#"{ "dismiss": true }"#), Some(DeviceEvent::Dismissed));
         assert_eq!(device_event(TX_UUID, br#"{"ack":true}"#), None);
+        assert_eq!(device_event(TX_UUID, br#"{"ans":42,"ok":true}"#), Some(DeviceEvent::Answered { id: 42, allow: true }));
+        assert_eq!(device_event(TX_UUID, br#"{ "ans": 7, "ok": false }"#), Some(DeviceEvent::Answered { id: 7, allow: false }));
+        assert_eq!(device_event(TX_UUID, br#"{"ans":7}"#), None);
         assert_eq!(device_event(TX_UUID, br#"{"err":true}"#), None);
         assert_eq!(device_event(TX_UUID, &[0xff, 0xfe]), None);
         assert_eq!(device_event(RX_UUID, br#"{"dismiss":true}"#), None);

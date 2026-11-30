@@ -300,6 +300,8 @@ void director_set_swipe_cb(void (*cb)(SwipeDir dir)) { swipe_cb = cb; }
 
 static bool (*tap_filter)(int, int) = NULL;
 void director_set_tap_filter(bool (*f)(int x, int y)) { tap_filter = f; }
+static bool (*modal_filter)(int, int, bool) = NULL;
+void director_set_modal_filter(bool (*f)(int x, int y, bool tap)) { modal_filter = f; }
 
 // Down: note where. Up: a short move is a tap where it went down; a swipe
 // left, right or down goes to swipe_cb; a swipe up is a tap (the face).
@@ -309,6 +311,7 @@ static void indev_cb(lv_event_t* e) {
     if (lv_event_get_code(e) == LV_EVENT_PRESSED) { press_at = p; return; }
     const int min_px = lv_display_get_horizontal_resolution(NULL) / 10;
     const SwipeDir d = swipe_classify(p.x - press_at.x, p.y - press_at.y, min_px);
+    if (modal_filter && modal_filter(press_at.x, press_at.y, d == SWIPE_NONE)) return;
     if (d != SWIPE_NONE) Serial.printf("[%lu] director: swipe %s\n", (unsigned long)now_ms(), swipe_name(d));
     // A plain tap on the meters may be the view's (tap_filter); an alert or the
     // face keeps it.

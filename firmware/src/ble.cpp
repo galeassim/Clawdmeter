@@ -633,6 +633,14 @@ void ble_send_nack(void) {
     }
 }
 
+void ble_send_text(const char* json) {
+    net_send(json);
+    if (state == BLE_STATE_CONNECTED && tx_char) {
+        tx_char->setValue(json);
+        tx_char->notify();
+    }
+}
+
 void ble_send_dismiss(void) {
     net_send("{\"dismiss\":true}");
     if (state == BLE_STATE_CONNECTED && tx_char) {

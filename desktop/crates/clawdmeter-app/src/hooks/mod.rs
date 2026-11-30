@@ -50,6 +50,8 @@ pub enum Action {
     Clear,
     /// Append to events.log.
     Event,
+    /// `PermissionRequest`: ask on the device (see [`crate::ask`]).
+    Ask,
     /// Unknown or missing: do nothing (still exit 0).
     None,
 }
@@ -61,6 +63,7 @@ impl Mode {
             Some("alert") => Action::Alert,
             Some("clear") => Action::Clear,
             Some("event") => Action::Event,
+            Some("ask") => Action::Ask,
             _ => Action::None,
         };
         Mode { action, log_too: args.get(1).map(String::as_str) == Some("event") }
@@ -82,6 +85,7 @@ pub fn run(mode: Mode, input: &str, state_dir: &Path, now_unix: u64) {
         Action::Alert => write_alert(&v, state_dir),
         Action::Clear => touch_clear(&v, state_dir),
         Action::Event => log_event(&v, state_dir, now_unix),
+        Action::Ask => Ok(()),
         Action::None => Ok(()),
     };
 }
@@ -229,6 +233,16 @@ pub fn main(args: &[String]) -> i32 {
     let stdin = io::stdin();
     if !stdin.is_terminal() {
         let _ = stdin.lock().read_to_string(&mut input);
+    }
+    if mode.action == Action::Ask {
+        // The one hook that prints: Claude Code's decision, only after a tap.
+        let state = clawdmeter_core::Paths::for_user().state_dir;
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let wait = std::time::Duration::from_secs(crate::ask::WAIT_SECS);
+        if let Some(allow) = crate::ask::hook(&input, &state, now, wait) {
+            println!("{}", crate::ask::decision_json(allow));
+        }
+        return 0;
     }
     if mode.action != Action::None || mode.log_too {
         let state = clawdmeter_core::Paths::for_user().state_dir;

@@ -227,6 +227,9 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
     let mut net_probe: Option<JoinHandle<NetProbe>> = None;
     let mut net_tried = 0;
     let mut device_events: Option<DeviceEvents> = None;
+    // The permission prompt on the device (`ask`): None until the first
+    // write after a connect, then the id shown (None: cleared).
+    let mut ask_sent: Option<Option<u32>> = None;
     let mut connecting: Option<JoinHandle<ConnectResult>> = None;
     let mut polling: Option<JoinHandle<PollResults>> = None;
     // Codex accounts poll on their own task, so a slow endpoint never holds
@@ -329,6 +332,10 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
                         log::info!("attention alert dismissed on the device");
                         engine.on_device_dismissed();
                     }
+                    DeviceEvent::Answered { id, allow } => {
+                        let took = crate::ask::answer(&paths.state_dir, id, allow);
+                        log::info!("permission {id} {} on the device{}", if allow { "allowed" } else { "denied" }, if took { "" } else { " (no longer open)" });
+                    }
                 }
             }
         }
@@ -405,6 +412,7 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
                     reconnect.connected();
                     inbox.reset();
                     engine.on_connected();
+                    ask_sent = None;
                     multi_sent = None;
                     multi_checked = 0;
                     agents_sent = None;
@@ -465,6 +473,7 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
                 link = Some(l);
                 device_events = Some(rx);
                 engine.on_connected();
+                ask_sent = None;
                 multi_sent = None;
                 multi_checked = 0;
                 agents_sent = None;
@@ -487,7 +496,23 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
         // The device keeps one write until its loop reads it, so the
         // all-providers write waits for a tick with no main write.
         let mut wrote_main = false;
+        // A permission prompt goes first: someone is waiting on it.
         if let Some(l) = &link {
+            let open = crate::ask::oldest(&paths.state_dir, now);
+            let want = open.as_ref().map(|r| r.id);
+            if ask_sent != Some(want) {
+                let json = crate::ask::device_json(open.as_ref());
+                match l.write(json.as_bytes()).await {
+                    Ok(()) => {
+                        log::info!("Ask: {}", want.map_or("cleared".to_owned(), |id| format!("showing {id}")));
+                        ask_sent = Some(want);
+                        wrote_main = true;
+                    }
+                    Err(e) => log::warn!("ask write failed: {e}"),
+                }
+            }
+        }
+        if let Some(l) = link.as_ref().filter(|_| !wrote_main) {
             if let Some(w) = engine
                 .next_write(now, HostClock { utc_offset_secs: clawdmeter_core::platform::utc_offset_secs(), ..host })
             {

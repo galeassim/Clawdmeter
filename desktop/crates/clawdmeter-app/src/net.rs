@@ -104,7 +104,8 @@ pub fn parse_event(line: &str) -> Option<DeviceEvent> {
     } else if v.get("refresh").and_then(serde_json::Value::as_bool) == Some(true) {
         Some(DeviceEvent::Refresh)
     } else {
-        None
+        let flat: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+        clawdmeter_ble::parse_answer(&flat)
     }
 }
 

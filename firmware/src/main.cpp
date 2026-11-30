@@ -10,6 +10,7 @@
 #include "multi.h"
 #include "ui_multi.h"
 #include "ui_focus.h"
+#include "ui_ask.h"
 #include "net.h"
 #include "ble.h"
 #include "performer.h"
@@ -212,6 +213,7 @@ static void check_serial_cmd() {
             else if (strcmp(cmd_buf, "perf") == 0)  perf_print();
             else if (strcmp(cmd_buf, "allview") == 0) { multi_view_toggle(); Serial.printf("allview %s\n", multi_view_visible() ? "on" : "off"); }
             else if (strcmp(cmd_buf, "imu") == 0) ui_focus_print_imu();
+            else if (strcmp(cmd_buf, "ask test") == 0) ui_ask_test();   // a sample permission prompt
             else if (strcmp(cmd_buf, "focus test") == 0) ui_focus_test(20);   // a 20 s focus, then the 5 min break
             else if (strcmp(cmd_buf, "focus stop") == 0) ui_focus_stop();
             else if (strcmp(cmd_buf, "agents test") == 0) {   // test: a waiting Codex session until the next real write
@@ -287,7 +289,8 @@ static void on_swipe(SwipeDir d) {
     else if (d == SWIPE_DOWN) brightness_cycle();
 }
 
-// A tap goes to the focus screen first, then the all-providers view.
+// A tap goes to the focus screen first, then the all-providers view (a
+// permission prompt takes touches before both: director_set_modal_filter).
 static bool on_tap(int x, int y) {
     return ui_focus_tap(x, y) || multi_view_tap(x, y);
 }
@@ -350,8 +353,10 @@ void setup() {
     director_init();    // rooms + beats; boots on the meters (home)
     director_set_swipe_cb(on_swipe);
     director_set_tap_filter(on_tap);
+    director_set_modal_filter(ui_ask_touch);
     multi_view_init();  // the all-providers rows, above the meters
     ui_focus_init();    // flip-to-focus, above those
+    ui_ask_init();      // permission prompts, above everything
     clawd_prefs_init();  // the saved device settings, before the app says otherwise
 
     Serial.printf("Dashboard ready (%s, %dx%d) %lu ms after boot, waiting for data on BLE...\n",
@@ -628,7 +633,9 @@ void loop() {
     if (rx) {
         // The all-providers write (multi.h) has its own view; it never
         // touches the main numbers, the rate math or Clawd.
-        if (agents_is(rx)) {
+        if (ui_ask_is(rx)) {
+            ui_ask_handle(rx);
+        } else if (agents_is(rx)) {
             AgentsData ad;
             if (agents_parse(rx, &ad)) {
                 if (ui_focus_quiet()) ad.chime = ad.jump = false;   // do not disturb

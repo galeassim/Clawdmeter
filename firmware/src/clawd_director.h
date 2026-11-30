@@ -44,6 +44,9 @@ void director_tap(int x);
 void director_set_swipe_cb(void (*cb)(SwipeDir dir));
 // A tap on the meters goes to f first; true means f used it (no peek).
 void director_set_tap_filter(bool (*f)(int x, int y));
+// A modal screen (a permission prompt) sees every touch first, over alerts
+// and the face; `tap` is false for a swipe. True: it took the touch.
+void director_set_modal_filter(bool (*f)(int x, int y, bool tap));
 // While on, the panel is the pairing control (the touch-hold re-pair on
 // boards without a PWR button): a tap on the meters still counts as you
 // being here and dismisses an alert, but Clawd doesn't peek, so the hint

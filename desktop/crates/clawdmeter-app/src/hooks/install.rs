@@ -30,13 +30,15 @@ pub struct HookSpec {
     pub args: &'static str,
 }
 
-/// The five hooks: the attention card's four plus Stop, all logging events.
-pub const HOOKS: [HookSpec; 5] = [
+/// The six hooks: the attention card's four plus Stop, all logging events,
+/// and PermissionRequest, which asks on the device (`crate::ask`).
+pub const HOOKS: [HookSpec; 6] = [
     HookSpec { event: "UserPromptSubmit", matcher: None, args: "clear event" },
     HookSpec { event: "PostToolUse", matcher: None, args: "clear event" },
     HookSpec { event: "Stop", matcher: None, args: "event" },
     HookSpec { event: "Notification", matcher: None, args: "alert event" },
     HookSpec { event: "PreToolUse", matcher: Some("AskUserQuestion"), args: "alert event" },
+    HookSpec { event: "PermissionRequest", matcher: None, args: "ask" },
 ];
 
 /// The binary hooks should run: the path that outlives this process (an
@@ -145,7 +147,7 @@ pub fn owner(cmd: &str) -> Owner {
         return Owner::Foreign;
     }
     let args: Vec<&str> = words.collect();
-    if !matches!(args.first(), Some(&"alert" | &"clear" | &"event")) {
+    if !matches!(args.first(), Some(&"alert" | &"clear" | &"event" | &"ask")) {
         return Owner::Foreign;
     }
     if !basename(&exe).starts_with("clawdmeter") {
