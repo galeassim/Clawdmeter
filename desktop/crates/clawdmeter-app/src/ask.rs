@@ -3,14 +3,21 @@
 //!
 //! `clawdmeter hook ask` runs on `PermissionRequest`. When the device is
 //! connected it writes `<state>/asks/<id>.json` (tool, a short summary,
-//! project) and waits up to [`WAIT_SECS`] for `<id>.ans` (`allow` or
-//! `deny`). The daemon shows the oldest open request on the device
-//! (`{"ask":{...}}`), clears it (`{"ask":null}`) when none is open, and
-//! writes the answer file when the device sends `{"ans":<id>,"ok":bool}`.
+//! project, session) and waits up to [`WAIT_SECS`] for `<id>.ans` (`allow`
+//! or `deny`), or for the request file to go away.
 //!
-//! Nothing is approved without a tap: no device, no answer in time, or any
-//! error, and the hook prints nothing, so Claude Code asks in the terminal
-//! as usual. The request file holds the summary only while it is open.
+//! Claude Code doesn't wait for this hook: its own prompt shows as usual and
+//! the first answer wins, so nothing is slower. The hook also fires for calls
+//! that end up approved without asking anyone, so the device shows a request
+//! only once Claude Code says it is waiting on the user (a `Notification` for
+//! that session, the attention alert's signal), and the daemon drops it as
+//! soon as the session moves on (`PostToolUse`, `UserPromptSubmit`, `Stop`),
+//! wherever it was answered. See [`Gate`].
+//!
+//! The daemon shows the oldest ready request (`{"ask":{...}}`), clears it
+//! (`{"ask":null}`) when none is, and writes the answer file when the device
+//! sends `{"ans":<id>,"ok":bool}`. Nothing is approved without a tap. The
+//! request file holds the summary only while it is open.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// How long the hook waits for a tap before Claude Code asks in the terminal.
-pub const WAIT_SECS: u64 = 30;
+pub const WAIT_SECS: u64 = 120;
 /// A request older than this is abandoned (its hook gave up).
 pub const STALE_SECS: i64 = WAIT_SECS as i64 + 5;
 /// Summary length on the device.
@@ -39,6 +46,45 @@ pub struct Request {
     pub p: String,
     /// When it was asked (unix seconds).
     pub at: i64,
+    /// Session id (to match its hook events; never sent to the device).
+    #[serde(default)]
+    pub s: String,
+}
+
+/// Per session: when Claude Code last said it waits on the user, and when
+/// the session last moved on (from events.log).
+#[derive(Debug, Default)]
+pub struct Gate {
+    sessions: std::collections::HashMap<String, (i64, i64)>,
+}
+
+impl Gate {
+    /// Note one hook event.
+    pub fn on_event(&mut self, kind: clawdmeter_core::events::HookKind, session: &str, ts: i64) {
+        use clawdmeter_core::events::HookKind;
+        if session.is_empty() {
+            return;
+        }
+        if self.sessions.len() > 256 {
+            self.sessions.clear();
+        }
+        let e = self.sessions.entry(session.to_owned()).or_default();
+        match kind {
+            HookKind::Notification => e.0 = e.0.max(ts),
+            HookKind::PostToolUse | HookKind::UserPromptSubmit | HookKind::Stop => e.1 = e.1.max(ts),
+            _ => {}
+        }
+    }
+
+    /// The session moved on after `r` was asked: it was answered elsewhere.
+    pub fn resolved(&self, r: &Request) -> bool {
+        self.sessions.get(&r.s).is_some_and(|e| e.1 > r.at)
+    }
+
+    /// Claude Code is waiting on the user for `r`.
+    pub fn waiting(&self, r: &Request) -> bool {
+        self.sessions.get(&r.s).is_some_and(|e| e.0 >= r.at)
+    }
 }
 
 /// `<state>/asks`.
@@ -127,7 +173,8 @@ pub fn hook(input: &str, state: &Path, now: i64, wait: Duration) -> Option<bool>
     }
     fs::create_dir_all(dir(state)).ok()?;
     let id = std::process::id() ^ (now as u32).rotate_left(16);
-    let req = Request { id, t, m, p, at: now };
+    let s = v.get("session_id").and_then(Value::as_str).unwrap_or("").to_owned();
+    let req = Request { id, t, m, p, at: now, s };
     let tmp = dir(state).join(format!("{id}.tmp"));
     fs::write(&tmp, serde_json::to_vec(&req).ok()?).ok()?;
     fs::rename(&tmp, req_file(state, id)).ok()?;
@@ -147,15 +194,37 @@ fn wait_answer(state: &Path, id: u32, wait: Duration) -> Option<bool> {
                 _ => None,
             };
         }
+        if !req_file(state, id).exists() {
+            return None; // answered elsewhere: the daemon dropped it
+        }
         std::thread::sleep(Duration::from_millis(200));
     }
     None
 }
 
+/// The oldest request to show: Claude Code is waiting on the user for it.
+/// Stale requests and ones answered elsewhere are removed.
+pub fn next(state: &Path, now: i64, gate: &Gate) -> Option<Request> {
+    let mut ready = Vec::new();
+    for r in all(state, now) {
+        if gate.resolved(&r) {
+            let _ = fs::remove_file(req_file(state, r.id));
+        } else if gate.waiting(&r) {
+            ready.push(r);
+        }
+    }
+    ready.into_iter().min_by_key(|r| (r.at, r.id))
+}
+
 /// The oldest open request; stale ones are removed.
 pub fn oldest(state: &Path, now: i64) -> Option<Request> {
+    all(state, now).into_iter().min_by_key(|r| (r.at, r.id))
+}
+
+fn all(state: &Path, now: i64) -> Vec<Request> {
     let mut open: Vec<Request> = Vec::new();
-    for e in fs::read_dir(dir(state)).ok()?.flatten() {
+    let Ok(entries) = fs::read_dir(dir(state)) else { return open };
+    for e in entries.flatten() {
         let path = e.path();
         if path.extension().and_then(|x| x.to_str()) != Some("json") {
             continue;
@@ -167,7 +236,7 @@ pub fn oldest(state: &Path, now: i64) -> Option<Request> {
             }
         }
     }
-    open.into_iter().min_by_key(|r| (r.at, r.id))
+    open
 }
 
 /// Record the device's answer for the waiting hook (only for an open request).
@@ -228,7 +297,7 @@ mod tests {
         assert_eq!(hook(input, &state, now, Duration::from_millis(10)), None);
         assert!(oldest(&state, now).is_none());
         // The daemon side: oldest first, stale dropped, answers only for open ones.
-        let r1 = Request { id: 1, t: "Bash".into(), m: "ls".into(), p: "p".into(), at: now - 2 };
+        let r1 = Request { id: 1, t: "Bash".into(), m: "ls".into(), p: "p".into(), at: now - 2, s: "a".into() };
         let r2 = Request { id: 2, at: now - 1, ..r1.clone() };
         let old = Request { id: 3, at: now - STALE_SECS - 1, ..r1.clone() };
         for r in [&r1, &r2, &old] {
@@ -241,6 +310,33 @@ mod tests {
         assert_eq!(wait_answer(&state, 1, Duration::from_millis(50)), Some(true));
         assert_eq!(device_json(Some(&r1)), r#"{"ask":{"id":1,"t":"Bash","m":"ls","p":"p"}}"#);
         assert_eq!(device_json(None), r#"{"ask":null}"#);
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn shows_only_while_claude_waits() {
+        use clawdmeter_core::events::HookKind;
+        let state = std::env::temp_dir().join(format!("cm-gate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        fs::create_dir_all(dir(&state)).unwrap();
+        let now = 1_000_000;
+        let r = Request { id: 7, t: "Bash".into(), m: "ls".into(), p: "p".into(), at: now - 1, s: "a".into() };
+        fs::write(req_file(&state, 7), serde_json::to_vec(&r).unwrap()).unwrap();
+        let mut g = Gate::default();
+        // Approved without asking anyone: never shown.
+        assert_eq!(next(&state, now, &g), None);
+        // A prompt in another session, or from before this request: still hidden.
+        g.on_event(HookKind::Notification, "b", now);
+        g.on_event(HookKind::Notification, "a", now - 5);
+        assert_eq!(next(&state, now, &g), None);
+        // Claude Code waits on the user: shown.
+        g.on_event(HookKind::Notification, "a", now);
+        assert_eq!(next(&state, now, &g), Some(r.clone()));
+        // Answered in the app: dropped, and the hook stops waiting.
+        g.on_event(HookKind::PostToolUse, "a", now + 1);
+        assert_eq!(next(&state, now + 1, &g), None);
+        assert!(!req_file(&state, 7).exists());
+        assert_eq!(wait_answer(&state, 7, Duration::from_secs(5)), None);
         let _ = fs::remove_dir_all(&state);
     }
 }

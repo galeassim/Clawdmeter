@@ -230,6 +230,7 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
     // The permission prompt on the device (`ask`): None until the first
     // write after a connect, then the id shown (None: cleared).
     let mut ask_sent: Option<Option<u32>> = None;
+    let mut ask_gate = crate::ask::Gate::default();
     let mut connecting: Option<JoinHandle<ConnectResult>> = None;
     let mut polling: Option<JoinHandle<PollResults>> = None;
     // Codex accounts poll on their own task, so a slow endpoint never holds
@@ -306,6 +307,7 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
         for ev in tail.poll() {
             log::debug!("hook {:?} {}", ev.kind, ev.session);
             engine.on_hook_event(&ev, now);
+            ask_gate.on_event(ev.kind.clone(), &ev.session, ev.ts);
         }
         engine.set_hooks_installed(tail.exists());
         let alert = inbox.take_alert(SystemTime::now());
@@ -498,7 +500,7 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
         let mut wrote_main = false;
         // A permission prompt goes first: someone is waiting on it.
         if let Some(l) = &link {
-            let open = crate::ask::oldest(&paths.state_dir, now);
+            let open = crate::ask::next(&paths.state_dir, now, &ask_gate);
             let want = open.as_ref().map(|r| r.id);
             if ask_sent != Some(want) {
                 let json = crate::ask::device_json(open.as_ref());
