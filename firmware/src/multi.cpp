@@ -83,7 +83,7 @@ MultiLayout multi_layout(int w, int h, bool round_panel) {
     l.pad = w / 48 > 6 ? w / 48 : 6;
     l.gap = h / 60 > 4 ? h / 60 : 4;
     l.row_h = (h - 2 * l.pad - 2 * l.gap) / 3;
-    l.inner_pad = l.row_h / 14 > 6 ? l.row_h / 14 : 6;
+    l.inner_pad = l.row_h / 18 > 6 ? l.row_h / 18 : 6;
     // pill line 22 + 48 px font line 51 + bar 14 + footer 14, with spacing
     l.big_pct = l.row_h - 2 * l.inner_pad >= 110;
     return l;

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "fable.h"
+#include "layout.h"
 #include "hal/board_caps.h"
 #include "theme.h"
 
@@ -46,6 +47,7 @@ static bool        have_data;
 static bool        enabled = true;
 static bool        shown;
 static int         W, H;
+static int         header_h;   // the classic header's bottom (Clawd, clock, battery)
 
 static const char* const NAMES[MP_COUNT] = { "Claude", "Codex", "Gemini" };
 
@@ -86,6 +88,9 @@ void multi_view_init(void) {
     if (!ML.fits) return;
     // Created after the meters, so it sits above them; the face and alerts
     // are on lv_layer_top, above this.
+    // The rows go under the classic header when they fit there (update()).
+    const Layout L = layout_compute(LayoutShape{ (int16_t)W, (int16_t)H, caps.round_panel });
+    header_h = L.logo_y + (L.small_icons ? LAYOUT_LOGO_SLOT_SMALL : LAYOUT_LOGO_SLOT);
     root = plain(lv_screen_active());
     lv_obj_set_size(root, W, H);
     lv_obj_set_pos(root, 0, 0);
@@ -125,7 +130,7 @@ static void hide_meter(MeterW* m) {
 }
 
 // One meter at (x, y), w wide: "% left" + label, the reset, a bar, a footer.
-static void draw_meter(MeterW* m, int x, int y, int w, bool wide, int used, int32_t reset_min,
+static int draw_meter(MeterW* m, int x, int y, int w, bool wide, int used, int32_t reset_min,
                        const char* what, int fable_pct) {
     lv_obj_t* parts[] = { m->pct, m->lbl, m->reset, m->track, m->foot };
     for (lv_obj_t* o : parts) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
@@ -165,7 +170,8 @@ static void draw_meter(MeterW* m, int x, int y, int w, bool wide, int used, int3
     }
 
     const int bar_h = big ? 14 : 12;
-    const int bar_y = y + pct_h + 4;
+    // Digits have no descent: the bar sits just under the label's descenders.
+    const int bar_y = y + pct_h - pf->base_line + lf->base_line + 3;
     lv_obj_set_pos(m->track, x, bar_y);
     lv_obj_set_size(m->track, w, bar_h);
     lv_obj_set_style_radius(m->track, bar_h / 2, 0);
@@ -197,10 +203,13 @@ static void draw_meter(MeterW* m, int x, int y, int w, bool wide, int used, int3
         lv_label_set_text(m->foot, buf);
     } else {
         lv_obj_add_flag(m->foot, LV_OBJ_FLAG_HIDDEN);
+        return bar_y + bar_h;
     }
+    return bar_y + bar_h + 3 + font_styrene_16.line_height;
 }
 
-static void draw_row(int i) {
+// Draws row i and returns the height its content needs.
+static int draw_row(int i) {
     RowW& r = rows[i];
     const MultiRow& d = last.rows[i];
     const int bw = W - 2 * ML.pad;
@@ -227,29 +236,34 @@ static void draw_row(int i) {
     lv_obj_set_pos(r.extra, ML.inner_pad + iw - iw * 2 / 3, ML.inner_pad + 3);
     lv_obj_set_style_opa(r.box, stale ? STALE_ROW_OPA : LV_OPA_COVER, 0);
 
-    const int top = ML.inner_pad + 34;
+    const int top = ML.inner_pad + font_styrene_20.line_height + 10;   // under the pill
     if (!d.present) {
         hide_meter(&r.m[0]);
         hide_meter(&r.m[1]);
         lv_obj_clear_flag(r.none, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_style_text_color(r.none, THEME_DIM, 0);
-        lv_obj_set_pos(r.none, ML.inner_pad, top + 8);
-        return;
+        lv_obj_set_pos(r.none, ML.inner_pad, top);
+        return top + font_styrene_20.line_height + ML.inner_pad;
     }
     lv_obj_add_flag(r.none, LV_OBJ_FLAG_HIDDEN);
     const bool has_s = d.session_pct >= 0, has_w = d.weekly_pct >= 0;
     if (has_s && has_w) {
         const int hw = (iw - 16) / 2;
-        draw_meter(&r.m[0], ML.inner_pad, top, hw, false, d.session_pct, d.session_reset, "5-hour", -1);
-        draw_meter(&r.m[1], ML.inner_pad + hw + 16, top, hw, false, d.weekly_pct, d.weekly_reset, "weekly",
-                   d.fable_pct);
+        const int b0 = draw_meter(&r.m[0], ML.inner_pad, top, hw, false, d.session_pct, d.session_reset,
+                                  "5-hour", -1);
+        const int b1 = draw_meter(&r.m[1], ML.inner_pad + hw + 16, top, hw, false, d.weekly_pct,
+                                  d.weekly_reset, "weekly", d.fable_pct);
+        return (b0 > b1 ? b0 : b1) + ML.inner_pad;
     } else if (has_w) {
-        draw_meter(&r.m[0], ML.inner_pad, top, iw, true, d.weekly_pct, d.weekly_reset, "left this week",
-                   d.fable_pct);
+        const int b = draw_meter(&r.m[0], ML.inner_pad, top, iw, true, d.weekly_pct, d.weekly_reset,
+                                 "left this week", d.fable_pct);
         hide_meter(&r.m[1]);
+        return b + ML.inner_pad;
     } else {
-        draw_meter(&r.m[0], ML.inner_pad, top, iw, true, d.session_pct, d.session_reset, "left this 5-hour", -1);
+        const int b = draw_meter(&r.m[0], ML.inner_pad, top, iw, true, d.session_pct, d.session_reset,
+                                 "left this 5-hour", -1);
         hide_meter(&r.m[1]);
+        return b + ML.inner_pad;
     }
 }
 
@@ -259,7 +273,21 @@ void multi_view_update(const MultiData* d) {
     have_data = true;
     last_ms = lv_tick_get();
     lv_obj_set_style_bg_color(root, THEME_BG, 0);
-    for (int i = 0; i < MP_COUNT; i++) draw_row(i);
+    int need[MP_COUNT], total = 2 * ML.gap;
+    for (int i = 0; i < MP_COUNT; i++) total += need[i] = draw_row(i);
+    // Each row is as tall as its content. Under the classic header when the
+    // three fit there; else full screen. Spare height is shared out evenly.
+    const int y0 = header_h + ML.gap + total + ML.pad <= H ? header_h + ML.gap : ML.pad;
+    const int spare = (H - ML.pad - y0 - total) / MP_COUNT;
+    const int root_y = y0 == ML.pad ? 0 : header_h;
+    lv_obj_set_pos(root, 0, root_y);
+    lv_obj_set_size(root, W, H - root_y);
+    int y = y0 - root_y;
+    for (int i = 0; i < MP_COUNT; i++) {
+        lv_obj_set_pos(rows[i].box, ML.pad, y);
+        lv_obj_set_height(rows[i].box, need[i] + spare);
+        y += need[i] + spare + ML.gap;
+    }
 }
 
 void multi_view_tick(void) {

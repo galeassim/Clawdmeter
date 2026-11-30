@@ -1,4 +1,5 @@
 #pragma once
+#include "swipe.h"
 #include <stdint.h>
 #include "data.h"
 #include "signals.h"
@@ -38,6 +39,9 @@ bool director_take_dismissed(void);         // an alert ended on the device sinc
 // tapping the aquarium: the face comes up, curious, for a while (a tap on it
 // sends it back); anywhere else it means "show me the meters".
 void director_tap(int x);
+// A swipe left, right or down goes here instead of being a tap (up stays a
+// tap: it brings the face). Taps and swipes are decided when the finger lifts.
+void director_set_swipe_cb(void (*cb)(SwipeDir dir));
 // While on, the panel is the pairing control (the touch-hold re-pair on
 // boards without a PWR button): a tap on the meters still counts as you
 // being here and dismisses an alert, but Clawd doesn't peek, so the hint
