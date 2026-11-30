@@ -744,6 +744,10 @@ mod tests {
             if path.extension().is_none_or(|e| e != "cpp") {
                 continue;
             }
+            // The all-providers write is its own object (crate::t3cache).
+            if path.file_name().is_some_and(|n| n == "multi.cpp") {
+                continue;
+            }
             let src = std::fs::read_to_string(&path).unwrap_or_default();
             for part in src.split("doc[\"").skip(1) {
                 if let Some(end) = part.find('"') {

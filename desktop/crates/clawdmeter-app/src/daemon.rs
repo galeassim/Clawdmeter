@@ -19,6 +19,7 @@ use clawdmeter_core::engine::PollPlan;
 use clawdmeter_core::events::EventTail;
 use clawdmeter_core::platform::AppearanceWatch;
 use clawdmeter_core::probe;
+use clawdmeter_core::t3cache::{self, Source};
 use clawdmeter_core::usage;
 use clawdmeter_core::{unix_now, Engine, EngineStatus, HostClock, Paths, Settings, WriteKind};
 use tokio::sync::{mpsc, watch};
@@ -30,6 +31,10 @@ const TICK: Duration = Duration::from_millis(500);
 const SETTINGS_EVERY: i64 = 5;
 /// Connection check interval (s).
 const LINK_CHECK_EVERY: i64 = 5;
+/// All-providers (`mp`) check interval (s); it goes out when it changed,
+/// or at least this often (s) as a keep-alive.
+const MULTI_EVERY: i64 = 20;
+const MULTI_KEEPALIVE: i64 = 60;
 
 /// Requests from the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,6 +229,9 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
     let mut last_settings = unix_now();
     let mut last_link_check = unix_now();
     let mut last_write_at = None;
+    // The last `mp` write: its JSON and when it went out.
+    let mut multi_sent: Option<(String, i64)> = None;
+    let mut multi_checked = 0;
     let mut ticker = tokio::time::interval(TICK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -382,6 +390,8 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
                     reconnect.connected();
                     inbox.reset();
                     engine.on_connected();
+                    multi_sent = None;
+                    multi_checked = 0;
                 }
                 Ok(Err(e)) => {
                     link_state = match &e {
@@ -431,6 +441,9 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
         }
 
         // ---- write ----
+        // The device keeps one write until its loop reads it, so the
+        // all-providers write waits for a tick with no main write.
+        let mut wrote_main = false;
         if let Some(l) = &link {
             if let Some(w) = engine
                 .next_write(now, HostClock { utc_offset_secs: clawdmeter_core::platform::utc_offset_secs(), ..host })
@@ -448,6 +461,7 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
                     Ok(()) => {
                         engine.mark_written(now, &w);
                         last_write_at = Some(now);
+                        wrote_main = true;
                     }
                     Err(e) => {
                         log::warn!("write failed: {e}");
@@ -456,6 +470,23 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
                             device_events = None;
                             link_state = LinkState::Searching;
                             reconnect.retry_in(now, 2);
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- all providers ----
+        if let Some(l) = &link {
+            if !wrote_main && now - multi_checked >= MULTI_EVERY {
+                multi_checked = now;
+                if let Some(json) = multi_json(Some(&engine), now) {
+                    let due = multi_sent.as_ref().is_none_or(|(j, at)| *j != json || now - at >= MULTI_KEEPALIVE);
+                    if due {
+                        log::info!("All providers: {json}");
+                        match l.write(json.as_bytes()).await {
+                            Ok(()) => multi_sent = Some((json, now)),
+                            Err(e) => log::warn!("all-providers write failed: {e}"),
                         }
                     }
                 }
@@ -478,6 +509,25 @@ async fn drop_link(link: &mut Option<DeviceLink>) {
     if let Some(l) = link.take().filter(DeviceLink::is_zombie) {
         l.close().await;
     }
+}
+
+/// The `mp` write: T3 Code's cached limits for every provider, with the
+/// engine's own Claude and Codex readings standing in when T3's are stale.
+fn multi_json(engine: Option<&Engine>, now: i64) -> Option<String> {
+    let dir = t3cache::default_dir()?;
+    let at = chrono::DateTime::from_timestamp(now, 0)?;
+    let limits: Vec<_> = Source::ALL
+        .iter()
+        .map(|&s| {
+            let own = s
+                .provider()
+                .and_then(|p| engine?.latest_reading(p))
+                .map(|(r, read_at)| t3cache::from_reading(r, read_at, at));
+            (s, t3cache::choose(t3cache::read(&dir, s), own, at))
+        })
+        .collect();
+    let json = t3cache::multi(&limits, at)?.to_json();
+    (json.len() <= MAX_WRITE).then_some(json)
 }
 
 /// One poll of every account, printed as the payload the device would get
@@ -578,6 +628,9 @@ pub fn once(paths: &Paths) -> i32 {
     };
     if let Some(w) = engine.next_write(now, host) {
         println!("{}", String::from_utf8_lossy(&w.payload.encode(MAX_WRITE)));
+    }
+    if let Some(json) = multi_json(Some(&engine), now) {
+        println!("All providers: {json}");
     }
     if ok {
         0

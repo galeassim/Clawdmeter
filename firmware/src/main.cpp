@@ -7,6 +7,8 @@
 
 #include "data.h"
 #include "ui.h"
+#include "multi.h"
+#include "ui_multi.h"
 #include "ble.h"
 #include "performer.h"
 #include "mascot.h"
@@ -205,6 +207,7 @@ static void check_serial_cmd() {
             }
             else if (strcmp(cmd_buf, "info") == 0)  send_info();
             else if (strcmp(cmd_buf, "perf") == 0)  perf_print();
+            else if (strcmp(cmd_buf, "allview") == 0) { multi_view_toggle(); Serial.printf("allview %s\n", multi_view_visible() ? "on" : "off"); }
             else if (strcmp(cmd_buf, "ble") == 0) ble_print_status();
             else if (strcmp(cmd_buf, "disconnect") == 0) ble_disconnect_all();
             else if (strcmp(cmd_buf, "unpair") == 0) {
@@ -313,6 +316,7 @@ void setup() {
     ui_update_ble_status(ble_get_state(), ble_get_device_name(), ble_get_mac_address());
     ui_update_battery(power_hal_battery_pct(), power_hal_is_charging(), power_hal_is_vbus_in());
     director_init();    // rooms + beats; boots on the meters (home)
+    multi_view_init();  // the all-providers rows, above the meters
     clawd_prefs_init();  // the saved device settings, before the app says otherwise
 
     Serial.printf("Dashboard ready (%s, %dx%d) %lu ms after boot, waiting for data on BLE...\n",
@@ -435,6 +439,9 @@ static void button_run_press(ButtonSlot slot, ButtonRun* r, int32_t action, bool
             r->next_repeat_ms = millis() + BTN_REPEAT_DELAY_MS;
         }
         break;
+    case BTN_KIND_ALL_VIEW:
+        multi_view_toggle();
+        break;
     case BTN_KIND_BRIGHTNESS:
         brightness_cycle();
         break;
@@ -465,6 +472,7 @@ void loop() {
     idle_tick();
     lv_timer_handler();
     ui_tick_anim();
+    multi_view_tick();
     ble_tick();
     power_hal_tick();
     imu_hal_tick();
@@ -578,7 +586,14 @@ void loop() {
     check_serial_cmd();
 
     if (ble_has_data()) {
-        if (parse_json(ble_get_data(), &usage)) {
+        const char* rx = ble_get_data();
+        // The all-providers write (multi.h) has its own view; it never
+        // touches the main numbers, the rate math or Clawd.
+        if (multi_is(rx)) {
+            MultiData md;
+            if (multi_parse(rx, &md)) multi_view_update(&md);
+            else Serial.println("all-providers parse error");
+        } else if (parse_json(rx, &usage)) {
             // Fast + slow clock bookkeeping: rate sample (replays skipped),
             // hook activity lift, event dedupe. See signals.h.
             const SignalsUpdate sig = signals_ingest(&usage);

@@ -459,6 +459,8 @@ pub enum ButtonAction {
     Escape,
     /// Cycle the screen brightness.
     Brightness,
+    /// Toggle the all-providers view (Claude, Codex and Gemini at once).
+    AllView,
     /// A media key.
     Media(MediaKey),
     /// A recorded keyboard shortcut.
@@ -501,6 +503,7 @@ impl ButtonAction {
             "enter" => ButtonAction::Enter,
             "escape" | "esc" => ButtonAction::Escape,
             "brightness" => ButtonAction::Brightness,
+            "all-view" | "allview" => ButtonAction::AllView,
             _ => ButtonAction::Media(MediaKey::parse(v)?),
         })
     }
@@ -515,6 +518,7 @@ impl ButtonAction {
             ButtonAction::Enter => "enter".into(),
             ButtonAction::Escape => "escape".into(),
             ButtonAction::Brightness => "brightness".into(),
+            ButtonAction::AllView => "all-view".into(),
             ButtonAction::Media(m) => m.as_str().into(),
             ButtonAction::Chord(c) => {
                 let combo = c.combo();
@@ -539,6 +543,7 @@ impl ButtonAction {
             ButtonAction::Enter => "Enter".into(),
             ButtonAction::Escape => "Esc".into(),
             ButtonAction::Brightness => "Brightness".into(),
+            ButtonAction::AllView => "All providers".into(),
             ButtonAction::Media(m) => m.label().into(),
             ButtonAction::Chord(c) => c.label(style),
         }
@@ -556,6 +561,7 @@ impl ButtonAction {
             ButtonAction::Enter => 4,
             ButtonAction::Escape => 5,
             ButtonAction::Brightness => 6,
+            ButtonAction::AllView => 7,
             ButtonAction::Media(m) => CONSUMER_FLAG | u32::from(m.usage()),
             ButtonAction::Chord(c) => {
                 KEY_FLAG | if c.hold { HOLD_BIT } else { 0 } | u32::from(c.mods & 0x0F) << 8 | u32::from(c.usage)
@@ -582,8 +588,9 @@ mod tests {
             ButtonAction::Enter,
             ButtonAction::Escape,
             ButtonAction::Brightness,
+            ButtonAction::AllView,
         ];
-        assert_eq!(presets.map(ButtonAction::code), [0, 1, 2, 3, 4, 5, 6], "never renumbered");
+        assert_eq!(presets.map(ButtonAction::code), [0, 1, 2, 3, 4, 5, 6, 7], "never renumbered");
         // The values test_button_action and test_payload decode.
         assert_eq!(chord(MOD_CTRL | MOD_SHIFT, 0x10, false).code(), 0x10310, "Ctrl+Shift+M");
         assert_eq!(chord(MOD_CTRL, 0x2C, true).code(), 0x1112C, "Ctrl+Space, held");
@@ -608,6 +615,7 @@ mod tests {
             ButtonAction::Enter,
             ButtonAction::Escape,
             ButtonAction::Brightness,
+            ButtonAction::AllView,
             chord(MOD_CTRL | MOD_SHIFT, 0x10, false),
             chord(MOD_CTRL, 0x2C, true),
             chord(MOD_GUI | MOD_ALT, 0x0E, false),

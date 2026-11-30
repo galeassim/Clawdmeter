@@ -49,9 +49,14 @@ static void test_consumer(void) {
     TEST_ASSERT_FALSE(b.repeat);
 }
 
+static void test_all_view_preset(void) {
+    TEST_ASSERT_TRUE(button_action_valid(BTN_ACT_ALL_VIEW));
+    TEST_ASSERT_EQUAL_INT(BTN_KIND_ALL_VIEW, button_action_decode(BTN_ACT_ALL_VIEW).kind);
+}
+
 static void test_invalid(void) {
     const int32_t bad[] = {
-        -1, 7, 99, 0xFFFF,
+        -1, 8, 99, 0xFFFF,
         0x10000,                       // keyboard, usage 0
         0x10000 | 0x03,                // keyboard error usage
         0x10000 | 0x74,                // past F24
@@ -99,6 +104,7 @@ int main(int, char**) {
     RUN_TEST(test_presets);
     RUN_TEST(test_chords);
     RUN_TEST(test_consumer);
+    RUN_TEST(test_all_view_preset);
     RUN_TEST(test_invalid);
     RUN_TEST(test_keyboard_report);
     return UNITY_END();

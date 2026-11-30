@@ -695,6 +695,15 @@ impl Engine {
         s.chosen_account().filter(|d| readable(d)).cloned().or_else(|| self.auto_active.clone())
     }
 
+    /// The newest good reading of any account of `provider`, with when it
+    /// was read (unix seconds).
+    pub fn latest_reading(&self, provider: Provider) -> Option<(&UsageReading, i64)> {
+        self.accounts
+            .values()
+            .filter_map(|a| Some((a.last.as_ref()?, a.last_ok_at?)))
+            .filter(|(r, _)| r.provider == provider)
+            .max_by_key(|(_, t)| *t)
+    }
     fn active_state(&self) -> Option<&AccountState> {
         self.active.as_ref().and_then(|a| self.accounts.get(a))
     }

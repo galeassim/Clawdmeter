@@ -1,0 +1,16 @@
+#pragma once
+#include "multi.h"
+
+// The "All providers" view: Claude, Codex and Gemini as three stacked rows
+// over the meters, from the daemon's `mp` write (multi.h). It shows while
+// all-providers writes keep arriving and the view is on (the default); the
+// classic meters return when they stop, or when the view is toggled off
+// (button preset BTN_ACT_ALL_VIEW, serial `allview`). Clawd's face and
+// alerts draw on the top layer, above it. Panels too small or round for
+// three rows (multi_layout) never show it.
+
+void multi_view_init(void);                   // after ui_init()
+void multi_view_update(const MultiData* d);   // a parsed `mp` write
+void multi_view_tick(void);                   // each loop: shows or hides it
+void multi_view_toggle(void);
+bool multi_view_visible(void);
