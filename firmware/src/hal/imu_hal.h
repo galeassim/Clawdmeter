@@ -9,3 +9,7 @@
 void    imu_hal_init(void);
 void    imu_hal_tick(void);
 uint8_t imu_hal_rotation_quadrant(void);
+
+// The last accelerometer reading in g (x, y, z). False when the board has
+// no IMU or it hasn't read yet. Weak default in imu_hal_default.cpp.
+bool    imu_hal_accel(float* ax, float* ay, float* az);

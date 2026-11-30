@@ -9,6 +9,7 @@
 #include "ui.h"
 #include "multi.h"
 #include "ui_multi.h"
+#include "ui_focus.h"
 #include "ble.h"
 #include "performer.h"
 #include "mascot.h"
@@ -208,6 +209,9 @@ static void check_serial_cmd() {
             else if (strcmp(cmd_buf, "info") == 0)  send_info();
             else if (strcmp(cmd_buf, "perf") == 0)  perf_print();
             else if (strcmp(cmd_buf, "allview") == 0) { multi_view_toggle(); Serial.printf("allview %s\n", multi_view_visible() ? "on" : "off"); }
+            else if (strcmp(cmd_buf, "imu") == 0) ui_focus_print_imu();
+            else if (strcmp(cmd_buf, "focus test") == 0) ui_focus_test(20);   // a 20 s focus, then the 5 min break
+            else if (strcmp(cmd_buf, "focus stop") == 0) ui_focus_stop();
             else if (strcmp(cmd_buf, "agents test") == 0) {   // test: a waiting Codex session until the next real write
                 AgentsData ad;
                 if (agents_parse("{\"ag\":[[\"cx\",\"w\",2,\"Audit plan\"],[\"cl\",\"r\",5,\"Event import design\"],[\"cl\",\"d\",12,\"Clawdmeter agents view\"]],\"c\":1,\"j\":1}", &ad)) {
@@ -281,6 +285,11 @@ static void on_swipe(SwipeDir d) {
     else if (d == SWIPE_DOWN) brightness_cycle();
 }
 
+// A tap goes to the focus screen first, then the all-providers view.
+static bool on_tap(int x, int y) {
+    return ui_focus_tap(x, y) || multi_view_tap(x, y);
+}
+
 void setup() {
     // Install the GPIO ISR service first, before Serial and the drivers start
     // their interrupts. On dual-core chips the install runs esp_intr_alloc on
@@ -336,8 +345,9 @@ void setup() {
     ui_update_battery(power_hal_battery_pct(), power_hal_is_charging(), power_hal_is_vbus_in());
     director_init();    // rooms + beats; boots on the meters (home)
     director_set_swipe_cb(on_swipe);
-    director_set_tap_filter(multi_view_tap);
+    director_set_tap_filter(on_tap);
     multi_view_init();  // the all-providers rows, above the meters
+    ui_focus_init();    // flip-to-focus, above those
     clawd_prefs_init();  // the saved device settings, before the app says otherwise
 
     Serial.printf("Dashboard ready (%s, %dx%d) %lu ms after boot, waiting for data on BLE...\n",
@@ -497,6 +507,7 @@ void loop() {
     ble_tick();
     power_hal_tick();
     imu_hal_tick();
+    ui_focus_tick();
     sound_hal_tick();
     performer_tick();
     mascot_tick();
@@ -613,6 +624,7 @@ void loop() {
         if (agents_is(rx)) {
             AgentsData ad;
             if (agents_parse(rx, &ad)) {
+                if (ui_focus_quiet()) ad.chime = ad.jump = false;   // do not disturb
                 multi_view_agents(&ad);
                 if (ad.chime) sound_hal_chime();
             } else Serial.println("agents parse error");

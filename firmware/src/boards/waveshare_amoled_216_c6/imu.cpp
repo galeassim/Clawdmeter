@@ -22,6 +22,8 @@ static uint32_t candidate_since    = 0;
 static uint32_t last_poll_ms       = 0;
 static bool     imu_ok             = false;
 static float    accel_scale        = 0;      // g per LSB, set by configAccel()
+static float    last_g[3];                   // the last reading, imu_hal_accel()
+static bool     have_g             = false;
 
 // Dead zone: the dominant axis must beat the other by 25 % before we commit,
 // otherwise (near 45°, e.g. a tilted stand) the current quadrant is kept.
@@ -78,6 +80,10 @@ void imu_hal_tick(void) {
     if (!imu.readAccelRaw(rx, ry, rz)) return;
     float ax = rx * accel_scale;  // g
     float ay = ry * accel_scale;
+    last_g[0] = ax;
+    last_g[1] = ay;
+    last_g[2] = rz * accel_scale;
+    have_g = true;
 
     uint8_t target = accel_to_rotation(ax, ay);
     if (target == 255 || target == current_rotation) {
@@ -94,3 +100,11 @@ void imu_hal_tick(void) {
 }
 
 uint8_t imu_hal_rotation_quadrant(void) { return current_rotation; }
+
+bool imu_hal_accel(float* ax, float* ay, float* az) {
+    if (!have_g) return false;
+    *ax = last_g[0];
+    *ay = last_g[1];
+    *az = last_g[2];
+    return true;
+}
