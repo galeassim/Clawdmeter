@@ -313,6 +313,21 @@ pub fn claude_pid(sessions_dir: &Path, session: &str) -> Option<u32> {
         .map(|(_, pid)| pid)
 }
 
+/// The app that started a Codex session: the `originator` in the first line
+/// (`session_meta`) of its transcript, e.g. "T3 Code", "Codex Desktop",
+/// "codex-tui". None while the session has no transcript yet.
+pub fn codex_originator(status_json: &str) -> Option<String> {
+    let s: CodexStatus = serde_json::from_str(status_json).ok()?;
+    let path = s.transcript_path.trim_start_matches(r"\\?\");
+    if path.is_empty() {
+        return None;
+    }
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(fs::File::open(path).ok()?), &mut first).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&first).ok()?;
+    Some(v.get("payload")?.get("originator")?.as_str()?.to_owned())
+}
+
 /// The `ag` write. `chime`: a session newly waits or finishes.
 pub fn to_json(agents: &[Agent], now: i64, chime: bool, jump: bool) -> String {
     let rows: Vec<serde_json::Value> = agents
@@ -431,6 +446,12 @@ impl Tracker {
     pub fn claude_pid(&self, id: &str) -> Option<u32> {
         let config = self.claude.get(id).and_then(|s| s.account.clone()).unwrap_or_else(|| self.home.join(".claude"));
         claude_pid(&config.join("sessions"), id)
+    }
+
+    /// The app that started a Codex session (see [`codex_originator`]).
+    pub fn codex_originator(&self, id: &str) -> Option<String> {
+        let file = self.codex_home.as_ref()?.join("agent-status").join(format!("{id}.json"));
+        codex_originator(&fs::read_to_string(file).ok()?)
     }
 
     /// The sessions to show, plus (chime, jump) for this look.
@@ -590,6 +611,20 @@ mod tests {
         assert_eq!(claude_pid(&dir, "aa"), Some(41));
         assert_eq!(claude_pid(&dir, "bb"), Some(42));
         assert_eq!(claude_pid(&dir, "cc"), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn codex_originator_reads_the_transcript() {
+        let dir = std::env::temp_dir().join(format!("clawdmeter-orig-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let t = dir.join("rollout.jsonl");
+        fs::write(&t, "{\"type\":\"session_meta\",\"payload\":{\"id\":\"x\",\"originator\":\"T3 Code\",\"source\":\"vscode\"}}\n{}\n").unwrap();
+        let status = serde_json::json!({"status":"busy","sessionId":"x","cwd":"C:\\a","transcriptPath":t,"updatedAt":"2026-12-01T10:00:00-06:00"});
+        assert_eq!(codex_originator(&status.to_string()).as_deref(), Some("T3 Code"));
+        let none = serde_json::json!({"status":"busy","sessionId":"x","cwd":"C:\\a","transcriptPath":"","updatedAt":"2026-12-01T10:00:00-06:00"});
+        assert_eq!(codex_originator(&none.to_string()), None);
         let _ = fs::remove_dir_all(&dir);
     }
 }

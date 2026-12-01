@@ -360,7 +360,18 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
                         match agents_shown.get(usize::from(row)).filter(|_| ids == list) {
                             None => log::info!("agents: tap on row {row} of an old list, ignored"),
                             Some(a) if a.tool == clawdmeter_core::agents::Tool::Codex => {
-                                log::info!("agents: \"{}\" is a Codex session, no window known", a.title)
+                                match agents.codex_originator(&a.id) {
+                                    // No transcript: the Codex desktop app's own threads
+                                    // (it keeps them in its catalog), the likeliest host.
+                                    None => match crate::raise::raise_codex("Codex Desktop") {
+                                        Ok(who) => log::info!("agents: \"{}\" brought forward ({who}, guessed: no transcript)", a.title),
+                                        Err(e) => log::info!("agents: couldn't bring \"{}\" forward (no transcript): {e}", a.title),
+                                    },
+                                    Some(app) => match crate::raise::raise_codex(&app) {
+                                        Ok(who) => log::info!("agents: \"{}\" brought forward ({who})", a.title),
+                                        Err(e) => log::info!("agents: couldn't bring \"{}\" forward: {e}", a.title),
+                                    },
+                                }
                             }
                             Some(a) => match agents.claude_pid(&a.id) {
                                 None => log::info!("agents: no process found for \"{}\"", a.title),
