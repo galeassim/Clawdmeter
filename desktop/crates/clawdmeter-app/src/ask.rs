@@ -164,13 +164,20 @@ fn device_connected(state: &Path, now: i64) -> bool {
 /// the terminal.
 pub fn hook(input: &str, state: &Path, now: i64, wait: Duration) -> Option<bool> {
     let v: Value = serde_json::from_str(input).ok()?;
+    let mode = v.get("permission_mode").and_then(Value::as_str).unwrap_or("-");
+    let tool = v.get("tool_name").and_then(Value::as_str).unwrap_or("-");
+    let sess: String = v.get("session_id").and_then(Value::as_str).unwrap_or("-").chars().take(8).collect();
+    let trace = |what: &str| trace(state, now, &sess, tool, mode, what);
     if !would_prompt(&v) {
+        trace("skipped: mode never prompts");
         return None;
     }
     let (t, m, p) = describe(&v)?;
     if !device_connected(state, now) {
+        trace("skipped: device not connected");
         return None;
     }
+    trace("waiting");
     fs::create_dir_all(dir(state)).ok()?;
     let id = std::process::id() ^ (now as u32).rotate_left(16);
     let s = v.get("session_id").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -179,9 +186,27 @@ pub fn hook(input: &str, state: &Path, now: i64, wait: Duration) -> Option<bool>
     fs::write(&tmp, serde_json::to_vec(&req).ok()?).ok()?;
     fs::rename(&tmp, req_file(state, id)).ok()?;
     let answer = wait_answer(state, id, wait);
+    trace(match answer {
+        Some(true) => "allowed on the device",
+        Some(false) => "denied on the device",
+        None => "answered elsewhere or timed out",
+    });
     let _ = fs::remove_file(req_file(state, id));
     let _ = fs::remove_file(ans_file(state, id));
     answer
+}
+
+/// One line per hook run in `<state>/ask-trace.log` (tool name and outcome
+/// only, never the command), kept under 64 KB.
+fn trace(state: &Path, now: i64, sess: &str, tool: &str, mode: &str, what: &str) {
+    use std::io::Write;
+    let path = state.join("ask-trace.log");
+    if fs::metadata(&path).is_ok_and(|m| m.len() > 64 * 1024) {
+        let _ = fs::remove_file(&path);
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{now} {sess} {tool} {mode}: {what}");
+    }
 }
 
 fn wait_answer(state: &Path, id: u32, wait: Duration) -> Option<bool> {
