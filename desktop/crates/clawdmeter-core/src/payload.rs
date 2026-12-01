@@ -132,12 +132,16 @@ pub struct Payload {
     /// device keeps the last value it got.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fc: Option<Rgb>,
+    /// 1 = the device may chime (`alert_chime`), 0 = silent. The device has
+    /// its own switch too, which sends `{"set":{"ch":N}}` back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ch: Option<u8>,
 }
 
 /// Every key [`Payload`] can emit, in serialization order.
 pub const PAYLOAD_KEYS: &[&str] = &[
     "s", "sr", "w", "wr", "wf", "st", "acct", "pv", "rc", "rx", "tp", "pd", "rd", "t", "tf", "c", "ok", "b", "m", "x",
-    "a", "e", "es", "n", "rp", "lv", "aa", "pm", "k1", "k2", "k3", "th", "fc",
+    "a", "e", "es", "n", "rp", "lv", "aa", "pm", "k1", "k2", "k3", "th", "fc", "ch",
 ];
 
 /// The fast-clock keys added in v0.4 (old firmware ignores them).
@@ -674,6 +678,7 @@ mod tests {
             k3: Some(chord),
             th: Some(Palette::default()),
             fc: Some(Palette::default().fable()),
+            ch: Some(1),
         };
         let json = pl.to_json();
         assert!(json.len() < 500, "{} bytes: {json}", json.len());
@@ -716,6 +721,7 @@ mod tests {
             k3: Some(6),
             th: Some(Palette::default()),
             fc: Some(Palette::default().fable()),
+            ch: Some(1),
         };
         let v: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&pl.to_json()).unwrap();
         // serde_json's Map is sorted without preserve_order; check membership.
@@ -744,8 +750,9 @@ mod tests {
             if path.extension().is_none_or(|e| e != "cpp") {
                 continue;
             }
-            // The all-providers write is its own object (crate::t3cache).
-            if path.file_name().is_some_and(|n| n == "multi.cpp") {
+            // Their own messages, not this payload: the all-providers write
+            // (crate::t3cache), the agents board and permission prompts.
+            if path.file_name().is_some_and(|n| n == "multi.cpp" || n == "agents.cpp" || n == "ui_ask.cpp") {
                 continue;
             }
             let src = std::fs::read_to_string(&path).unwrap_or_default();

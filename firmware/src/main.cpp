@@ -11,6 +11,7 @@
 #include "ui_multi.h"
 #include "ui_focus.h"
 #include "ui_ask.h"
+#include "ui_settings.h"
 #include "net.h"
 #include "ble.h"
 #include "performer.h"
@@ -215,6 +216,14 @@ static void check_serial_cmd() {
             else if (strcmp(cmd_buf, "imu") == 0) ui_focus_print_imu();
             else if (strcmp(cmd_buf, "ask test") == 0) ui_ask_test();   // a sample permission prompt
             else if (strcmp(cmd_buf, "ask question") == 0) ui_ask_test_question();   // a sample question
+            else if (strcmp(cmd_buf, "settings") == 0) ui_settings_open();             // as a tap on the clock
+            else if (strcmp(cmd_buf, "settings chime") == 0) ui_settings_toggle_chime(); // as a tap on the switch
+            else if (strcmp(cmd_buf, "settings close") == 0) ui_settings_close();
+            else if (strncmp(cmd_buf, "hit ", 4) == 0) {   // what a tap at x y would land on
+                int x = 0, y = 0;
+                sscanf(cmd_buf + 4, "%d %d", &x, &y);
+                Serial.printf("hit %d %d: clock=%d clawd=%d\n", x, y, ui_clock_hit(x, y), mascot_hit(x, y));
+            }
             else if (strcmp(cmd_buf, "focus test") == 0) ui_focus_test(20);   // a 20 s focus, then the 5 min break
             else if (strcmp(cmd_buf, "focus stop") == 0) ui_focus_stop();
             else if (strcmp(cmd_buf, "agents test") == 0) {   // test: a waiting Codex session until the next real write
@@ -293,7 +302,16 @@ static void on_swipe(SwipeDir d) {
 // A tap goes to the focus screen first, then the all-providers view (a
 // permission prompt takes touches before both: director_set_modal_filter).
 static bool on_tap(int x, int y) {
+    if (ui_clock_hit(x, y)) {   // the header clock opens the device's settings
+        ui_settings_open();
+        return true;
+    }
     return ui_focus_tap(x, y) || multi_view_tap(x, y);
+}
+
+// A modal screen sees every touch first: a permission prompt, then settings.
+static bool on_modal(int x, int y, bool tap) {
+    return ui_ask_touch(x, y, tap) || ui_settings_touch(x, y, tap);
 }
 
 void setup() {
@@ -354,9 +372,10 @@ void setup() {
     director_init();    // rooms + beats; boots on the meters (home)
     director_set_swipe_cb(on_swipe);
     director_set_tap_filter(on_tap);
-    director_set_modal_filter(ui_ask_touch);
+    director_set_modal_filter(on_modal);
     multi_view_init();  // the all-providers rows, above the meters
     ui_focus_init();    // flip-to-focus, above those
+    ui_settings_init(); // the device settings screen (tap the clock)
     ui_ask_init();      // permission prompts, above everything
     clawd_prefs_init();  // the saved device settings, before the app says otherwise
 
@@ -641,7 +660,7 @@ void loop() {
             if (agents_parse(rx, &ad)) {
                 if (ui_focus_quiet()) ad.chime = ad.jump = false;   // do not disturb
                 multi_view_agents(&ad);
-                if (ad.chime) sound_hal_chime();
+                if (ad.chime && device_chime_get()) sound_hal_chime();
             } else Serial.println("agents parse error");
         } else if (multi_is(rx)) {
             MultiData md;
@@ -661,17 +680,18 @@ void loop() {
             // 5-hour session limit refilled → ding so the user knows they can
             // use Claude again (no-op on boards without sound). Gated on the
             // app's opt-in `c` (reset_chime); the `chime` serial cmd ignores it.
-            if (session_reset && usage.chime) {
+            if (session_reset && usage.chime && device_chime_get()) {
                 Serial.println("session reset detected — chime");
                 sound_hal_chime();
             }
             // Claude Code hook fired on the host: the same ding. Not gated on
             // `c`: the app only sets `b` when its alert chime is on.
-            if (usage.beep) {
+            if (usage.beep && device_chime_get()) {
                 Serial.println("attention — chime");
                 sound_hal_chime();
             }
             if (usage.pace_marker >= 0) pace_marker_set(usage.pace_marker != 0);
+            if (usage.device_chime >= 0) device_chime_sync(usage.device_chime != 0);
             if (usage.btn_primary >= 0)   button_action_set(BTN_SLOT_PRIMARY, usage.btn_primary);
             if (usage.btn_secondary >= 0) button_action_set(BTN_SLOT_SECONDARY, usage.btn_secondary);
             if (usage.btn_pwr >= 0)       button_action_set(BTN_SLOT_PWR, usage.btn_pwr);

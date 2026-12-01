@@ -405,10 +405,22 @@ pub enum DeviceEvent {
         /// A question's option tapped (`"i"`), by index.
         pick: Option<u8>,
     },
+    /// TX `{"set":{"ch":0|1}}`: the chime switched on the device itself.
+    ChimeSet(bool),
 }
 
-/// `{"ans":<id>,"ok":<bool>}` (whitespace already removed).
+/// `{"ans":<id>,"ok":<bool>}` or `{"set":{"ch":N}}` (whitespace already
+/// removed).
 pub fn parse_answer(text: &str) -> Option<DeviceEvent> {
+    if text.contains("\"set\":{") {
+        if text.contains("\"ch\":1") {
+            return Some(DeviceEvent::ChimeSet(true));
+        }
+        if text.contains("\"ch\":0") {
+            return Some(DeviceEvent::ChimeSet(false));
+        }
+        return None;
+    }
     let rest = &text[text.find("\"ans\":")? + 6..];
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     let id = digits.parse().ok()?;
@@ -893,6 +905,8 @@ mod tests {
     fn device_events() {
         assert_eq!(device_event(REQ_UUID, &[1]), Some(DeviceEvent::Refresh));
         assert_eq!(device_event(TX_UUID, br#"{"dismiss":true}"#), Some(DeviceEvent::Dismissed));
+        assert_eq!(device_event(TX_UUID, br#"{"set":{"ch":0}}"#), Some(DeviceEvent::ChimeSet(false)));
+        assert_eq!(device_event(TX_UUID, br#"{ "set": { "ch": 1 } }"#), Some(DeviceEvent::ChimeSet(true)));
         assert_eq!(device_event(TX_UUID, br#"{ "dismiss": true }"#), Some(DeviceEvent::Dismissed));
         assert_eq!(device_event(TX_UUID, br#"{"ack":true}"#), None);
         assert_eq!(device_event(TX_UUID, br#"{"ans":42,"ok":true}"#), Some(DeviceEvent::Answered { id: 42, allow: true, pick: None }));

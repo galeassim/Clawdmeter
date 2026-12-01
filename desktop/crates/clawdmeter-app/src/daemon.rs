@@ -342,6 +342,15 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
                         };
                         log::info!("permission {id} {what} on the device{}", if took { "" } else { " (no longer open)" });
                     }
+                    DeviceEvent::ChimeSet(on) => {
+                        // The device's own switch: save it as the app's
+                        // "Chime on the device", so both stay in step.
+                        match crate::ui::settings::write_settings(&paths, |s, _| s.alert_chime = on) {
+                            Ok(()) => log::info!("chime turned {} on the device", if on { "on" } else { "off" }),
+                            Err(e) => log::warn!("couldn't save the device's chime switch: {e}"),
+                        }
+                        reload_settings(&paths, &mut engine, &mut claude);
+                    }
                 }
             }
         }

@@ -938,6 +938,14 @@ static void apply_period_colors(const UsageData* data) {
     lv_label_set_text(lbl_weekly_reset, buf);
 }
 
+bool ui_clock_hit(int x, int y) {
+    if (!lbl_title || !lv_obj_is_visible(lbl_title)) return false;
+    lv_area_t r;
+    lv_obj_get_coords(lbl_title, &r);
+    const int slack = 16;
+    return x >= r.x1 - slack && x <= r.x2 + slack && y >= r.y1 - slack && y <= r.y2 + slack;
+}
+
 void ui_set_pace_marker(bool on) {
     if (on == pace_marker) return;
     pace_marker = on;

@@ -9,6 +9,9 @@
 //                    buttons do (button_action.h)
 //   palette          `th`  the UI colours (theme_palette.h)
 //   Fable colour     `fc`  the Fable overlay in the weekly bar (fable.h)
+//   chime            `ch`  1 = the device dings (alerts, approvals, resets,
+//                    agents); 0 = silent. Also set on the device itself
+//                    (ui_settings.h), which tells the app.
 #include <stdint.h>
 #include "theme_palette.h"
 
@@ -25,3 +28,6 @@ void    button_action_set(ButtonSlot slot, int32_t action);   // apply; saved on
 int32_t button_action_get(ButtonSlot slot);
 void theme_set(const uint32_t p[TH_COUNT]);   // repaint live; saved only when it changes
 void fable_color_set(uint32_t rgb);           // repaint live; saved only when it changes
+bool device_chime_get(void);                  // the device may ding
+void device_chime_set_local(bool on);         // set here: saved, and the app's `ch` is ignored for a moment
+void device_chime_sync(bool on);              // the app's `ch`: applied unless just set here

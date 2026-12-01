@@ -283,6 +283,16 @@ bool mascot_seated(void)  { return img && mode == M_SEATED; }
 // Without a corner sprite (allocation failed, static logo instead) he counts
 // as away, so the director's beats never wait on him.
 bool mascot_away(void)    { return !img || mode == M_AWAY; }
+
+static bool hit(lv_obj_t* o, int x, int y) {
+    if (!o || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return false;
+    lv_area_t r;
+    lv_obj_get_coords(o, &r);
+    const int slack = 20;   // a finger is bigger than his feet
+    return x >= r.x1 - slack && x <= r.x2 + slack && y >= r.y1 - slack && y <= r.y2 + slack;
+}
+
+bool mascot_hit(int x, int y) { return hit(img, x, y) || hit(big_img, x, y); }
 bool mascot_busy(void)    { return img && mode != M_SEATED && mode != M_AWAY && mode != M_HELD; }
 bool mascot_acting(void)  { return img && mode == M_ACT; }
 bool mascot_free(void) {

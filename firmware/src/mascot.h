@@ -21,6 +21,7 @@ void mascot_tick(void);
 
 bool mascot_seated(void);            // in his seat, between acts
 bool mascot_away(void);              // fully off screen
+bool mascot_hit(int x, int y);       // (x, y) is on Clawd (the corner or the big sprite)
 bool mascot_busy(void);              // walking, acting, lurking or fetching you
 bool mascot_acting(void);            // playing an act in his seat
 bool mascot_free(void);              // seated, or in an idle act of his own (a new act may cut in)

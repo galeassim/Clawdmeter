@@ -26,12 +26,14 @@ void clawd_prefs_init(void) {
     const int lively = prefs.getUChar("lively", CLAWD_LIVELINESS_DEFAULT);
     const int attn = prefs.getUChar("attn_anim", CLAWD_ATTN_ANIM_DEFAULT_S);
     const bool pace = prefs.getUChar("pace_mark", 0) != 0;
+    const bool chime = prefs.getUChar("chime", 1) != 0;
     for (int i = 0; i < BTN_SLOT_COUNT; i++)
         btn_actions[i] = button_action_clamp(prefs.getInt(BTN_KEYS[i], BTN_DEFAULTS[i]), BTN_DEFAULTS[i]);
     prefs.end();
     director_set_liveliness(clawd_liveliness_clamp(lively));
     director_set_attn_anim(clawd_attn_anim_clamp(attn));
     pace_marker_set(pace);
+    device_chime_sync(chime);
     Serial.printf("Device prefs init: liveliness %d, attention animation %d s, pace marker %s, "
                   "buttons 0x%lx 0x%lx 0x%lx\n",
                   clawd_liveliness(), clawd_attn_anim(), pace ? "on" : "off",
@@ -95,6 +97,30 @@ void pace_marker_set(bool on) {
 }
 
 bool pace_marker_get(void) { return pace_marker; }
+
+static bool     chime_on = true;
+static uint32_t chime_local_at = 0;   // set on the device; the app's copy lags a payload or two
+#define CHIME_LOCAL_HOLD_MS 15000
+
+static void chime_apply(bool on) {
+    if (on == chime_on) return;
+    chime_on = on;
+    save("chime", on ? 1 : 0);
+    Serial.printf("Chime: %s\n", on ? "on" : "off");
+}
+
+bool device_chime_get(void) { return chime_on; }
+
+void device_chime_set_local(bool on) {
+    chime_local_at = millis() | 1;
+    chime_apply(on);
+}
+
+void device_chime_sync(bool on) {
+    if (chime_local_at && millis() - chime_local_at < CHIME_LOCAL_HOLD_MS) return;
+    chime_local_at = 0;
+    chime_apply(on);
+}
 
 void button_action_set(ButtonSlot slot, int32_t action) {
     if (slot < 0 || slot >= BTN_SLOT_COUNT) return;

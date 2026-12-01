@@ -244,6 +244,8 @@ static void tap_home(int x) {
                   r == TAP_PEEK_HOP ? "peek (hop)" : r == TAP_PEEK ? "peek (heads out)" : "absorbed");
 }
 
+static int tap_y = -1;   // where the touch tap landed; -1: not a touch (any x counts)
+
 void director_tap(int x) {
     engage();
     if (attention_on) { end_attention(ATTN_END_TAP); return; }   // a dismissing tap does nothing else
@@ -251,6 +253,9 @@ void director_tap(int x) {
     if (minimal) return;
     if (beat == B_HOME || beat == B_CORNER) {
         if (pairing_touch) return;                // the hint is the control now
+        // Only a tap on Clawd himself brings him out; the rest of the meters
+        // is just you being here.
+        if (tap_y >= 0 && !mascot_hit(x, tap_y)) return;
         tap_home(x);
         return;
     }
@@ -304,7 +309,8 @@ static bool (*modal_filter)(int, int, bool) = NULL;
 void director_set_modal_filter(bool (*f)(int x, int y, bool tap)) { modal_filter = f; }
 
 // Down: note where. Up: a short move is a tap where it went down; a swipe
-// left, right or down goes to swipe_cb; a swipe up is a tap (the face).
+// left, right or down goes to swipe_cb. A swipe up on the meters does nothing
+// (Clawd comes out only for a tap on him); anywhere else it is a tap.
 static void indev_cb(lv_event_t* e) {
     lv_point_t p = { 0, 0 };
     if (touch_indev) lv_indev_get_point(touch_indev, &p);
@@ -316,7 +322,15 @@ static void indev_cb(lv_event_t* e) {
     // A plain tap on the meters may be the view's (tap_filter); an alert or the
     // face keeps it.
     if (d == SWIPE_NONE && tap_filter && !attention_on && !face_visible() && tap_filter(press_at.x, press_at.y)) return;
-    if (d == SWIPE_NONE || d == SWIPE_UP || !swipe_cb) director_tap(press_at.x);
+    if (d == SWIPE_UP && (beat == B_HOME || beat == B_CORNER) && !attention_on) {
+        engage();
+        return;
+    }
+    if (d == SWIPE_NONE || d == SWIPE_UP || !swipe_cb) {
+        tap_y = press_at.y;
+        director_tap(press_at.x);
+        tap_y = -1;
+    }
     else swipe_cb(d);
 }
 
