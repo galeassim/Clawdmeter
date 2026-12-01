@@ -402,6 +402,8 @@ pub enum DeviceEvent {
         id: u32,
         /// Allow (true) or deny.
         allow: bool,
+        /// A question's option tapped (`"i"`), by index.
+        pick: Option<u8>,
     },
 }
 
@@ -417,7 +419,11 @@ pub fn parse_answer(text: &str) -> Option<DeviceEvent> {
     } else {
         return None;
     };
-    Some(DeviceEvent::Answered { id, allow })
+    let pick = text.find("\"i\":").and_then(|at| {
+        let d: String = text[at + 4..].chars().take_while(char::is_ascii_digit).collect();
+        d.parse().ok()
+    });
+    Some(DeviceEvent::Answered { id, allow, pick })
 }
 
 /// The device's events, in order.
@@ -889,8 +895,12 @@ mod tests {
         assert_eq!(device_event(TX_UUID, br#"{"dismiss":true}"#), Some(DeviceEvent::Dismissed));
         assert_eq!(device_event(TX_UUID, br#"{ "dismiss": true }"#), Some(DeviceEvent::Dismissed));
         assert_eq!(device_event(TX_UUID, br#"{"ack":true}"#), None);
-        assert_eq!(device_event(TX_UUID, br#"{"ans":42,"ok":true}"#), Some(DeviceEvent::Answered { id: 42, allow: true }));
-        assert_eq!(device_event(TX_UUID, br#"{ "ans": 7, "ok": false }"#), Some(DeviceEvent::Answered { id: 7, allow: false }));
+        assert_eq!(device_event(TX_UUID, br#"{"ans":42,"ok":true}"#), Some(DeviceEvent::Answered { id: 42, allow: true, pick: None }));
+        assert_eq!(
+            device_event(TX_UUID, br#"{"ans":9,"ok":true,"i":2}"#),
+            Some(DeviceEvent::Answered { id: 9, allow: true, pick: Some(2) })
+        );
+        assert_eq!(device_event(TX_UUID, br#"{ "ans": 7, "ok": false }"#), Some(DeviceEvent::Answered { id: 7, allow: false, pick: None }));
         assert_eq!(device_event(TX_UUID, br#"{"ans":7}"#), None);
         assert_eq!(device_event(TX_UUID, br#"{"err":true}"#), None);
         assert_eq!(device_event(TX_UUID, &[0xff, 0xfe]), None);

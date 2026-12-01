@@ -214,6 +214,7 @@ static void check_serial_cmd() {
             else if (strcmp(cmd_buf, "allview") == 0) { multi_view_toggle(); Serial.printf("allview %s\n", multi_view_visible() ? "on" : "off"); }
             else if (strcmp(cmd_buf, "imu") == 0) ui_focus_print_imu();
             else if (strcmp(cmd_buf, "ask test") == 0) ui_ask_test();   // a sample permission prompt
+            else if (strcmp(cmd_buf, "ask question") == 0) ui_ask_test_question();   // a sample question
             else if (strcmp(cmd_buf, "focus test") == 0) ui_focus_test(20);   // a 20 s focus, then the 5 min break
             else if (strcmp(cmd_buf, "focus stop") == 0) ui_focus_stop();
             else if (strcmp(cmd_buf, "agents test") == 0) {   // test: a waiting Codex session until the next real write

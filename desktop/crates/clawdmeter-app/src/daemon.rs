@@ -334,9 +334,13 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
                         log::info!("attention alert dismissed on the device");
                         engine.on_device_dismissed();
                     }
-                    DeviceEvent::Answered { id, allow } => {
-                        let took = crate::ask::answer(&paths.state_dir, id, allow);
-                        log::info!("permission {id} {} on the device{}", if allow { "allowed" } else { "denied" }, if took { "" } else { " (no longer open)" });
+                    DeviceEvent::Answered { id, allow, pick } => {
+                        let took = crate::ask::answer(&paths.state_dir, id, allow, pick);
+                        let what = match pick {
+                            Some(i) => format!("answered with option {}", i + 1),
+                            None => (if allow { "allowed" } else { "denied" }).to_owned(),
+                        };
+                        log::info!("permission {id} {what} on the device{}", if took { "" } else { " (no longer open)" });
                     }
                 }
             }

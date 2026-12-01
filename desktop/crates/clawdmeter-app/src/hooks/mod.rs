@@ -239,8 +239,8 @@ pub fn main(args: &[String]) -> i32 {
         let state = clawdmeter_core::Paths::for_user().state_dir;
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let wait = std::time::Duration::from_secs(crate::ask::WAIT_SECS);
-        if let Some(allow) = crate::ask::hook(&input, &state, now, wait) {
-            println!("{}", crate::ask::decision_json(allow));
+        if let Some(decision) = crate::ask::hook(&input, &state, now, wait) {
+            println!("{decision}");
         }
         return 0;
     }
