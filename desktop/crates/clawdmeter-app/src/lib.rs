@@ -21,6 +21,7 @@ pub mod ipc;
 pub mod logger;
 pub mod net;
 pub mod onboarding;
+pub mod raise;
 pub mod tray;
 pub mod ui;
 

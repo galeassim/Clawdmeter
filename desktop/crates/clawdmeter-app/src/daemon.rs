@@ -250,6 +250,8 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
     // Claude and Codex sessions for the agents view, and the last `ag` write.
     let mut agents = clawdmeter_core::agents::Tracker::new(&paths.events_log(), &paths.home);
     let mut agents_sent: Option<(String, i64)> = None;
+    // The list the device shows, for a tapped row.
+    let mut agents_shown: Vec<clawdmeter_core::agents::Agent> = Vec::new();
     let mut agents_checked = 0;
     let mut ticker = tokio::time::interval(TICK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -350,6 +352,24 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
                             Err(e) => log::warn!("couldn't save the device's chime switch: {e}"),
                         }
                         reload_settings(&paths, &mut engine, &mut claude);
+                    }
+                    DeviceEvent::GoTo { list, row } => {
+                        // A row tapped on the agents page: bring that
+                        // session's window to the front.
+                        let ids = clawdmeter_core::agents::list_id(&agents_shown);
+                        match agents_shown.get(usize::from(row)).filter(|_| ids == list) {
+                            None => log::info!("agents: tap on row {row} of an old list, ignored"),
+                            Some(a) if a.tool == clawdmeter_core::agents::Tool::Codex => {
+                                log::info!("agents: \"{}\" is a Codex session, no window known", a.title)
+                            }
+                            Some(a) => match agents.claude_pid(&a.id) {
+                                None => log::info!("agents: no process found for \"{}\"", a.title),
+                                Some(pid) => match crate::raise::raise(pid) {
+                                    Ok(who) => log::info!("agents: \"{}\" brought forward ({who})", a.title),
+                                    Err(e) => log::info!("agents: couldn't bring \"{}\" forward: {e}", a.title),
+                                },
+                            },
+                        }
                     }
                     DeviceEvent::AlertsSet(m) => {
                         // The device's alert types: save them as the app's
@@ -601,7 +621,10 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
                 if due && json.len() <= MAX_WRITE {
                     log::debug!("Agents: {json}");
                     match l.write(json.as_bytes()).await {
-                        Ok(()) => agents_sent = Some((json, now)),
+                        Ok(()) => {
+                            agents_sent = Some((json, now));
+                            agents_shown = list;
+                        }
                         Err(e) => log::warn!("agents write failed: {e}"),
                     }
                 }

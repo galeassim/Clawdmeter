@@ -283,13 +283,43 @@ pub fn rank(agents: &mut Vec<Agent>, now: i64) {
     agents.truncate(MAX_ROWS);
 }
 
+/// The list's id (`g`): the device sends it back with a tapped row, so a
+/// tap on a list that has since changed is ignored. Stable across restarts.
+pub fn list_id(agents: &[Agent]) -> u16 {
+    let mut h: u32 = 0x811c_9dc5;
+    for a in agents {
+        for b in a.tool.code().bytes().chain(a.id.bytes()).chain([0]) {
+            h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+        }
+    }
+    (h % 10_000) as u16
+}
+
+/// The process a Claude Code session runs in, from Claude Code's own
+/// `<config>/sessions/<pid>.json` files (`pid`, `sessionId`). The newest
+/// file wins when a session was resumed in another process.
+pub fn claude_pid(sessions_dir: &Path, session: &str) -> Option<u32> {
+    fs::read_dir(sessions_dir)
+        .ok()?
+        .flatten()
+        .filter(|d| d.path().extension().is_some_and(|e| e == "json"))
+        .filter_map(|d| {
+            let at = d.metadata().and_then(|m| m.modified()).ok()?;
+            let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(d.path()).ok()?).ok()?;
+            (v.get("sessionId")?.as_str()? == session).then_some(())?;
+            Some((at, u32::try_from(v.get("pid")?.as_u64()?).ok()?))
+        })
+        .max()
+        .map(|(_, pid)| pid)
+}
+
 /// The `ag` write. `chime`: a session newly waits or finishes.
 pub fn to_json(agents: &[Agent], now: i64, chime: bool, jump: bool) -> String {
     let rows: Vec<serde_json::Value> = agents
         .iter()
         .map(|a| serde_json::json!([a.tool.code(), a.state.code(), ((now - a.since).max(0) / 60), a.title]))
         .collect();
-    let mut v = serde_json::json!({ "ag": rows });
+    let mut v = serde_json::json!({ "ag": rows, "g": list_id(agents) });
     if chime {
         v["c"] = 1.into();
     }
@@ -395,6 +425,12 @@ impl Tracker {
             .filter_map(|d| fs::read_to_string(d.path()).ok())
             .filter_map(|s| codex_agent(&s, &self.codex_names))
             .collect()
+    }
+
+    /// The process a Claude session runs in (its account's `sessions/`).
+    pub fn claude_pid(&self, id: &str) -> Option<u32> {
+        let config = self.claude.get(id).and_then(|s| s.account.clone()).unwrap_or_else(|| self.home.join(".claude"));
+        claude_pid(&config.join("sessions"), id)
     }
 
     /// The sessions to show, plus (chime, jump) for this look.
@@ -514,7 +550,8 @@ mod tests {
         let ids: Vec<_> = v.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["wait", "work", "done"]);
         let j = to_json(&v, now, true, false);
-        assert_eq!(j, r#"{"ag":[["cl","w",10,"wait"],["cx","r",0,"work"],["cl","d",1,"done"]],"c":1}"#);
+        let g = list_id(&v);
+        assert_eq!(j, format!(r#"{{"ag":[["cl","w",10,"wait"],["cx","r",0,"work"],["cl","d",1,"done"]],"g":{g},"c":1}}"#));
         assert!(j.len() < 500);
     }
 
@@ -532,5 +569,27 @@ mod tests {
         // A session first seen already done doesn't chime.
         let now = vec![ag(Tool::Claude, "new", State::Done, 0)];
         assert_eq!(changes(&prev, &now), (false, false));
+    }
+
+    #[test]
+    fn list_id_follows_the_rows() {
+        let a = |id: &str| Agent { tool: Tool::Claude, id: id.into(), title: String::new(), state: State::Working, since: 0, last: 0 };
+        assert_eq!(list_id(&[a("x"), a("y")]), list_id(&[a("x"), a("y")]));
+        assert_ne!(list_id(&[a("x"), a("y")]), list_id(&[a("y"), a("x")]));
+        assert!(list_id(&[a("x")]) < 10_000);
+    }
+
+    #[test]
+    fn claude_pid_reads_the_sessions_files() {
+        let dir = std::env::temp_dir().join(format!("clawdmeter-pid-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("41.json"), r#"{"pid":41,"sessionId":"aa","cwd":"x"}"#).unwrap();
+        fs::write(dir.join("42.json"), r#"{"pid":42,"sessionId":"bb"}"#).unwrap();
+        fs::write(dir.join("42.key"), "not json").unwrap();
+        assert_eq!(claude_pid(&dir, "aa"), Some(41));
+        assert_eq!(claude_pid(&dir, "bb"), Some(42));
+        assert_eq!(claude_pid(&dir, "cc"), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

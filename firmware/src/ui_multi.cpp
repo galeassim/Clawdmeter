@@ -8,6 +8,7 @@
 #include "layout.h"
 #include "hal/board_caps.h"
 #include "theme.h"
+#include "ble.h"
 
 LV_FONT_DECLARE(font_styrene_48);
 LV_FONT_DECLARE(font_styrene_28);
@@ -79,6 +80,10 @@ static lv_obj_t*  ag_sum;
 static lv_obj_t*  ag_none;
 static AgentRowW  ag_rows[AGENTS_MAX];
 static AgentsData ag;
+static int        ag_top, ag_line;      // row geometry inside ag_box, from draw_agents
+static int        ag_hit = -1;          // the row just tapped, lit briefly
+static uint32_t   ag_hit_ms;
+#define AG_HIT_MS 400
 
 static lv_obj_t* plain(lv_obj_t* parent) {
     lv_obj_t* o = lv_obj_create(parent);
@@ -423,6 +428,8 @@ static void draw_agents(int h) {
     const int room = h - top - ML.inner_pad;
     int line = ag.count ? room / ag.count : 0;
     if (line > 52) line = 52;
+    ag_top = top;
+    ag_line = line;
     if (ag.count == 0) {
         lv_obj_clear_flag(ag_none, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_style_text_color(ag_none, THEME_DIM, 0);
@@ -562,6 +569,10 @@ void multi_view_tick(void) {
                 if (ag.rows[i].state == AG_WAITING)
                     lv_obj_set_style_bg_opa(ag_rows[i].dot, phase ? LV_OPA_COVER : LV_OPA_30, 0);
     }
+    if (ag_hit >= 0 && lv_tick_get() - ag_hit_ms >= AG_HIT_MS) {
+        lv_obj_set_style_bg_opa(ag_rows[ag_hit].title, LV_OPA_TRANSP, 0);
+        ag_hit = -1;
+    }
     if (show == shown) return;
     shown = show;
     if (show) lv_obj_clear_flag(root, LV_OBJ_FLAG_HIDDEN);
@@ -592,10 +603,34 @@ void multi_view_cycle(int step) {
     multi_view_tick();
 }
 
+// Which session row a y (relative to root) falls on, or -1.
+static int agent_row_at(int ry) {
+    if (!ag_line || lv_obj_has_flag(ag_box, LV_OBJ_FLAG_HIDDEN)) return -1;
+    const int by = ry - lv_obj_get_y(ag_box) - ag_top;
+    if (by < -ag_line / 4) return -1;
+    int r = by < 0 ? 0 : by / ag_line;
+    return r < ag.count ? r : -1;
+}
+
 bool multi_view_tap(int x, int y) {
     (void)x;
     if (!root || !shown) return false;
-    if (focus >= 0) {
+    if (focus == AGENTS_PAGE) {
+        // A session's row: ask the app to bring its window forward.
+        const int r = agent_row_at(y - lv_obj_get_y(root));
+        if (r >= 0) {
+            char msg[48];
+            snprintf(msg, sizeof msg, "{\"set\":{\"go\":%ld,\"r\":%d}}", (long)ag.gen, r);
+            ble_send_text(msg);
+            ag_hit = r;
+            ag_hit_ms = lv_tick_get();
+            lv_obj_set_style_bg_color(ag_rows[r].title, THEME_BAR_BG, 0);
+            lv_obj_set_style_bg_opa(ag_rows[r].title, LV_OPA_COVER, 0);
+            Serial.printf("agents: row %d tapped, %s\n", r, msg);
+            return true;
+        }
+        focus = -1;
+    } else if (focus >= 0) {
         focus = -1;                   // back to all three
     } else {
         const int ry = y - lv_obj_get_y(root);
@@ -635,6 +670,16 @@ void multi_view_set_low(int pct) {
         if (r.present && r.weekly_pct >= 0 && multi_left(r.weekly_pct) < left) left = multi_left(r.weekly_pct);
         if (!(pct > 0 && left <= pct)) clear_low(i);
     }
+}
+
+void multi_view_show_agents(void) {
+    focus = AGENTS_PAGE;
+    enabled = true;
+    relayout();
+    multi_view_tick();
+    for (int i = 0; i < ag.count; i++)
+        Serial.printf("agents: row %d at y %d\n", i,
+                      (int)(lv_obj_get_y(root) + lv_obj_get_y(ag_box) + ag_top + i * ag_line + ag_line / 2));
 }
 
 void multi_view_agents(const AgentsData* d) {

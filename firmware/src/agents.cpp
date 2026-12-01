@@ -32,6 +32,7 @@ bool agents_parse(const char* json, AgentsData* out) {
     }
     d.chime = (doc["c"] | 0) != 0;
     d.jump = (doc["j"] | 0) != 0;
+    d.gen = doc["g"] | -1;
     d.valid = true;
     *out = d;
     return true;

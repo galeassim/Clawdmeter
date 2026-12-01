@@ -191,6 +191,8 @@ static void send_info() {
                   CLAWD_ENV, CLAWD_VERSION, board_hal_rev());
 }
 
+static bool on_tap(int x, int y);
+
 static void check_serial_cmd() {
     while (Serial.available()) {
         char c = Serial.read();
@@ -236,6 +238,12 @@ static void check_serial_cmd() {
                 sscanf(cmd_buf + 4, "%d %d", &x, &y);
                 Serial.printf("hit %d %d: clock=%d clawd=%d\n", x, y, ui_clock_hit(x, y), mascot_hit(x, y));
             }
+            else if (strncmp(cmd_buf, "tap ", 4) == 0) {   // test: a tap at x y, as the touch screen sends it
+                int x = 0, y = 0;
+                sscanf(cmd_buf + 4, "%d %d", &x, &y);
+                Serial.printf("tap %d %d: %s\n", x, y, on_tap(x, y) ? "taken" : "not taken");
+            }
+            else if (strcmp(cmd_buf, "agents page") == 0) multi_view_show_agents();
             else if (strcmp(cmd_buf, "focus test") == 0) ui_focus_test(20);   // a 20 s focus, then the 5 min break
             else if (strcmp(cmd_buf, "focus stop") == 0) ui_focus_stop();
             else if (strcmp(cmd_buf, "agents test") == 0) {   // test: a waiting Codex session until the next real write

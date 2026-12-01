@@ -410,12 +410,30 @@ pub enum DeviceEvent {
     /// TX `{"set":{"ao":N}}`: the alert types changed on the device (bits as
     /// in the `ao` payload key).
     AlertsSet(u8),
+    /// TX `{"set":{"go":G,"r":I}}`: row I of the agents list G was tapped,
+    /// so bring that session's window to the front.
+    GoTo {
+        /// The list's id (`g` in the `ag` write).
+        list: u16,
+        /// The row, from 0.
+        row: u8,
+    },
+}
+
+/// The unsigned number right after `key`.
+fn number_after(text: &str, key: &str) -> Option<u64> {
+    let rest = &text[text.find(key)? + key.len()..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
 }
 
 /// `{"ans":<id>,"ok":<bool>}` or `{"set":{"ch":N}}` (whitespace already
 /// removed).
 pub fn parse_answer(text: &str) -> Option<DeviceEvent> {
     if text.contains("\"set\":{") {
+        if let (Some(list), Some(row)) = (number_after(text, "\"go\":"), number_after(text, "\"r\":")) {
+            return Some(DeviceEvent::GoTo { list: u16::try_from(list).ok()?, row: u8::try_from(row).ok()? });
+        }
         if text.contains("\"ch\":1") {
             return Some(DeviceEvent::ChimeSet(true));
         }
@@ -912,6 +930,8 @@ mod tests {
     fn device_events() {
         assert_eq!(device_event(REQ_UUID, &[1]), Some(DeviceEvent::Refresh));
         assert_eq!(device_event(TX_UUID, br#"{"dismiss":true}"#), Some(DeviceEvent::Dismissed));
+        assert_eq!(device_event(TX_UUID, br#"{"set":{"go":4821,"r":2}}"#), Some(DeviceEvent::GoTo { list: 4821, row: 2 }));
+        assert_eq!(device_event(TX_UUID, br#"{"set":{"go":4821,"r":300}}"#), None);
         assert_eq!(device_event(TX_UUID, br#"{"set":{"ch":0}}"#), Some(DeviceEvent::ChimeSet(false)));
         assert_eq!(device_event(TX_UUID, br#"{ "set": { "ch": 1 } }"#), Some(DeviceEvent::ChimeSet(true)));
         assert_eq!(device_event(TX_UUID, br#"{"set":{"ao":11}}"#), Some(DeviceEvent::AlertsSet(11)));

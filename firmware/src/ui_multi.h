@@ -18,9 +18,12 @@ bool multi_view_visible(void);
 // Steps the view: all three, Claude, Codex, Gemini, agents (step +1 or -1), turning it on.
 void multi_view_cycle(int step);
 // A tap at (x, y) while shown: on a row it goes full screen, in full screen it
-// goes back to all three. False when the tap isn't the view's (the header).
+// goes back to all three. On the agents page a session's row asks the app to
+// bring that session's window forward ({"set":{"go":g,"r":row}}); elsewhere
+// it goes back. False when the tap isn't the view's (the header).
 bool multi_view_tap(int x, int y);
 void multi_view_set_boxes(const uint8_t order[3], uint8_t hidden);   // device_settings.h
 void multi_view_set_low(int pct);                                     // 0: no low warning
 // A parsed `ag` write: the agents page (and, on `j`, show it).
+void multi_view_show_agents(void);   // serial `agents page`: show it, print each row's y
 void multi_view_agents(const AgentsData* d);

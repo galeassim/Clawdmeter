@@ -11,6 +11,8 @@
 //         minutes in that state, ASCII title]
 //   c    chime: a session newly waits or finished
 //   j    jump: a session newly waits, so show the page
+//   g    list id: a tapped row goes back as {"set":{"go":g,"r":row}} and the
+//        app brings that session's window to the front
 
 #define AGENTS_MAX 7
 #define AGENT_TITLE_LEN 40
@@ -29,6 +31,7 @@ struct AgentsData {
     uint8_t  count;
     bool     chime;
     bool     jump;
+    int32_t  gen;
     AgentRow rows[AGENTS_MAX];
 };
 
