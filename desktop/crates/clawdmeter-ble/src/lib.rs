@@ -407,6 +407,9 @@ pub enum DeviceEvent {
     },
     /// TX `{"set":{"ch":0|1}}`: the chime switched on the device itself.
     ChimeSet(bool),
+    /// TX `{"set":{"ao":N}}`: the alert types changed on the device (bits as
+    /// in the `ao` payload key).
+    AlertsSet(u8),
 }
 
 /// `{"ans":<id>,"ok":<bool>}` or `{"set":{"ch":N}}` (whitespace already
@@ -418,6 +421,10 @@ pub fn parse_answer(text: &str) -> Option<DeviceEvent> {
         }
         if text.contains("\"ch\":0") {
             return Some(DeviceEvent::ChimeSet(false));
+        }
+        if let Some(i) = text.find("\"ao\":") {
+            let digits: String = text[i + 5..].chars().take_while(char::is_ascii_digit).collect();
+            return digits.parse::<u8>().ok().filter(|m| *m <= 15).map(DeviceEvent::AlertsSet);
         }
         return None;
     }
@@ -907,6 +914,9 @@ mod tests {
         assert_eq!(device_event(TX_UUID, br#"{"dismiss":true}"#), Some(DeviceEvent::Dismissed));
         assert_eq!(device_event(TX_UUID, br#"{"set":{"ch":0}}"#), Some(DeviceEvent::ChimeSet(false)));
         assert_eq!(device_event(TX_UUID, br#"{ "set": { "ch": 1 } }"#), Some(DeviceEvent::ChimeSet(true)));
+        assert_eq!(device_event(TX_UUID, br#"{"set":{"ao":11}}"#), Some(DeviceEvent::AlertsSet(11)));
+        assert_eq!(device_event(TX_UUID, br#"{ "set": { "ao": 0 } }"#), Some(DeviceEvent::AlertsSet(0)));
+        assert_eq!(device_event(TX_UUID, br#"{"set":{"ao":99}}"#), None);
         assert_eq!(device_event(TX_UUID, br#"{ "dismiss": true }"#), Some(DeviceEvent::Dismissed));
         assert_eq!(device_event(TX_UUID, br#"{"ack":true}"#), None);
         assert_eq!(device_event(TX_UUID, br#"{"ans":42,"ok":true}"#), Some(DeviceEvent::Answered { id: 42, allow: true, pick: None }));

@@ -13,7 +13,7 @@ FocusEvent focus_step(Focus* f, uint32_t now, bool face_down) {
     if (f->phase != FP_FOCUS && face_down && !f->spent &&
         reached(now, f->down_since + FOCUS_FLIP_HOLD_MS)) {
         f->phase = FP_FOCUS;
-        f->ends_ms = now + FOCUS_MS;
+        f->ends_ms = now + (f->focus_ms ? f->focus_ms : FOCUS_MS);
         f->spent = true;
         return FE_STARTED;
     }

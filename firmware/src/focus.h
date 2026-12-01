@@ -22,6 +22,7 @@ struct Focus {
     uint32_t   ends_ms;     // when the focus or break ends
     uint32_t   down_since;  // face down since (0: not face down)
     bool       spent;       // started on this flip; face up re-arms
+    uint32_t   focus_ms;    // a focus block's length; 0: FOCUS_MS
 };
 
 // Call often with the time and whether the board lies face down.

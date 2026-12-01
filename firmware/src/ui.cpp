@@ -938,6 +938,15 @@ static void apply_period_colors(const UsageData* data) {
     lv_label_set_text(lbl_weekly_reset, buf);
 }
 
+bool ui_local_minute(int* minute) {
+    if (clock_base_epoch <= 0) return false;
+    const time_t cur = (time_t)(clock_base_epoch + (lv_tick_get() - clock_base_ms) / 1000);
+    struct tm tmv;
+    gmtime_r(&cur, &tmv);   // the epoch is local wall-clock already
+    *minute = tmv.tm_hour * 60 + tmv.tm_min;
+    return true;
+}
+
 bool ui_clock_hit(int x, int y) {
     if (!lbl_title || !lv_obj_is_visible(lbl_title)) return false;
     lv_area_t r;

@@ -132,8 +132,10 @@ pub struct Payload {
     /// device keeps the last value it got.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fc: Option<Rgb>,
-    /// 1 = the device may chime (`alert_chime`), 0 = silent. The device has
-    /// its own switch too, which sends `{"set":{"ch":N}}` back.
+    /// Bit 0: the device may chime (`alert_chime`). Bits 1 to 4: the alert
+    /// types (`alert_on`, [`crate::config::AlertOn::mask`]), packed here to
+    /// keep the widest payload inside one write. The device's settings page
+    /// sends `{"set":{"ch":N}}` and `{"set":{"ao":N}}` back.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ch: Option<u8>,
 }
@@ -678,10 +680,10 @@ mod tests {
             k3: Some(chord),
             th: Some(Palette::default()),
             fc: Some(Palette::default().fable()),
-            ch: Some(1),
+            ch: Some(31),
         };
         let json = pl.to_json();
-        assert!(json.len() < 500, "{} bytes: {json}", json.len());
+        assert!(json.len() <= 500, "{} bytes: {json}", json.len());
         assert_eq!(pl.encode(500), json.into_bytes());
     }
 

@@ -11,4 +11,5 @@ bool ui_focus_tap(int x, int y);         // true: the focus screen used the tap
 bool ui_focus_quiet(void);               // in a focus block: do not disturb
 void ui_focus_test(uint32_t focus_s);    // serial test: a short focus block
 void ui_focus_stop(void);
+void ui_focus_set_minutes(int minutes);  // a focus block's length (device_settings.h)
 void ui_focus_print_imu(void);           // serial: the accelerometer and face-down state

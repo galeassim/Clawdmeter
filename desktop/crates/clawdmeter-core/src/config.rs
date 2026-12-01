@@ -552,6 +552,16 @@ impl Default for AlertOn {
 }
 
 impl AlertOn {
+    /// As bits for the device: 1 permission, 2 question, 4 idle, 8 elicitation.
+    pub fn mask(&self) -> u8 {
+        u8::from(self.permission) | u8::from(self.question) << 1 | u8::from(self.idle) << 2 | u8::from(self.elicitation) << 3
+    }
+
+    /// From [`AlertOn::mask`]'s bits.
+    pub fn from_mask(m: u8) -> Self {
+        AlertOn { permission: m & 1 != 0, question: m & 2 != 0, idle: m & 4 != 0, elicitation: m & 8 != 0 }
+    }
+
     /// Parse the comma list; unknown words are ignored.
     pub fn parse(v: &str) -> Self {
         let mut a = AlertOn { permission: false, question: false, idle: false, elicitation: false };
@@ -944,6 +954,8 @@ mod tests {
         let none = settings("alert_on = none\n").alert_on;
         assert_eq!(none.as_config(), "none");
         assert_eq!(AlertOn::parse(&none.as_config()), none);
+        assert_eq!(AlertOn::default().mask(), 11);
+        assert_eq!(AlertOn::from_mask(s.mask()), s);
 
         // Saving writes the key only when it differs from the file.
         let mut cfg = ConfigFile::parse("# keep\n");

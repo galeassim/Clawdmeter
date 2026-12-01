@@ -8,6 +8,7 @@
 #include "hal/board_caps.h"
 #include "hal/imu_hal.h"
 #include "hal/sound_hal.h"
+#include "device_settings.h"
 
 LV_FONT_DECLARE(font_tiempos_56);
 LV_FONT_DECLARE(font_styrene_28);
@@ -117,25 +118,25 @@ void ui_focus_tick(void) {
     const uint32_t now = millis();
     if (chime_at && (int32_t)(now - chime_at) >= 0) {
         chime_at = 0;
-        sound_hal_chime();
+        if (devset_may_chime()) sound_hal_chime();
     }
     if (now - last_tick < TICK_MS) return;
     last_tick = now;
     switch (focus_step(&f, now, face_down())) {
     case FE_STARTED:
-        block_ms = FOCUS_MS;
+        block_ms = f.focus_ms ? f.focus_ms : FOCUS_MS;
         stop_armed_until = 0;
-        sound_hal_chime();
-        Serial.println("focus: started, 25 min");
+        if (devset_may_chime()) sound_hal_chime();
+        Serial.printf("focus: started, %lu min\n", (unsigned long)(block_ms / 60000));
         break;
     case FE_FOCUS_DONE:
         block_ms = FOCUS_BREAK_MS;
-        sound_hal_chime();
+        if (devset_may_chime()) sound_hal_chime();
         chime_at = now + SECOND_CHIME_MS;
         Serial.println("focus: done, break");
         break;
     case FE_BREAK_DONE:
-        sound_hal_chime();
+        if (devset_may_chime()) sound_hal_chime();
         Serial.println("focus: break over");
         break;
     default:
@@ -156,6 +157,8 @@ bool ui_focus_tap(int x, int y) {
 }
 
 bool ui_focus_quiet(void) { return f.phase == FP_FOCUS; }
+
+void ui_focus_set_minutes(int minutes) { f.focus_ms = (uint32_t)minutes * 60000u; }
 
 void ui_focus_stop(void) {
     focus_stop(&f);

@@ -10,7 +10,8 @@ void ui_init(void);
 void ui_update(const UsageData* data);
 // Pace marker on the Pro/Max usage bars (`pm`, pace.h); redraws the last data.
 void ui_set_pace_marker(bool on);
-bool ui_clock_hit(int x, int y);   // (x, y) is on the header clock / title
+bool ui_clock_hit(int x, int y);
+bool ui_local_minute(int* minute); // local minutes after midnight, from the app's clock; false: no clock   // (x, y) is on the header clock / title
 void ui_apply_theme(void);          // repaint everything in the live palette (theme_palette.h)
 void ui_tick_anim(void);
 void ui_update_ble_status(ble_state_t state, const char* name, const char* mac);

@@ -351,6 +351,16 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
                         }
                         reload_settings(&paths, &mut engine, &mut claude);
                     }
+                    DeviceEvent::AlertsSet(m) => {
+                        // The device's alert types: save them as the app's
+                        // alert_on, so both stay in step.
+                        let on = clawdmeter_core::config::AlertOn::from_mask(m);
+                        match crate::ui::settings::write_settings(&paths, |s, _| s.alert_on = on) {
+                            Ok(()) => log::info!("alert types set to {} on the device", on.as_config()),
+                            Err(e) => log::warn!("couldn't save the device's alert types: {e}"),
+                        }
+                        reload_settings(&paths, &mut engine, &mut claude);
+                    }
                 }
             }
         }

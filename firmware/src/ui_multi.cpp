@@ -51,9 +51,13 @@ static bool        have_data;
 static bool        enabled = true;
 static bool        shown;
 static int         focus = -1;   // a provider shown full screen, -1: all three
-// Low: a window with LOW_LEFT_PCT or less left. Its box flashes red, and the
-// update that makes a provider low shows it full screen (once per drop).
-#define LOW_LEFT_PCT 10
+// Low: a window with low_pct or less left (0: never). Its box flashes red,
+// and the update that makes a provider low shows it full screen (once per drop).
+static int         low_pct = 10;
+// The boxes' order, first on top, and the hidden ones (bit per provider).
+static uint8_t     order[MP_COUNT] = { MP_CLAUDE, MP_CODEX, MP_GEMINI };
+static uint8_t     hidden;
+static bool        is_hidden(int i) { return hidden & (1 << i); }
 static bool        low[MP_COUNT];
 static int         flash_on = -1;
 static int         W, H;
@@ -490,20 +494,26 @@ static void relayout(void) {
         }
         return;
     }
-    int need[MP_COUNT], total = 2 * ML.gap;
+    int need[MP_COUNT], total = 2 * ML.gap, n = 0;
     for (int i = 0; i < MP_COUNT; i++) {
+        need[i] = 0;
+        if (is_hidden(i)) { lv_obj_add_flag(rows[i].box, LV_OBJ_FLAG_HIDDEN); continue; }
         lv_obj_clear_flag(rows[i].box, LV_OBJ_FLAG_HIDDEN);
         total += need[i] = draw_row(i, 0);
+        n++;
     }
+    if (n == 0) return;
     // Each row is as tall as its content. Under the classic header when the
     // three fit there; else full screen. Spare height is shared out evenly.
     const int y0 = header_h + ML.gap + total + ML.pad <= H ? header_h + ML.gap : ML.pad;
-    const int spare = (H - ML.pad - y0 - total) / MP_COUNT;
+    const int spare = (H - ML.pad - y0 - total) / n;
     const int root_y = y0 == ML.pad ? 0 : header_h;
     lv_obj_set_pos(root, 0, root_y);
     lv_obj_set_size(root, W, H - root_y);
     int y = y0 - root_y;
-    for (int i = 0; i < MP_COUNT; i++) {
+    for (int k = 0; k < MP_COUNT; k++) {
+        const int i = order[k];
+        if (is_hidden(i)) continue;
         lv_obj_set_pos(rows[i].box, ML.pad, y);
         lv_obj_set_height(rows[i].box, need[i] + spare);
         y += need[i] + spare + ML.gap;
@@ -523,7 +533,7 @@ void multi_view_update(const MultiData* d) {
         int left = 101;
         if (r.present && r.session_pct >= 0) left = multi_left(r.session_pct);
         if (r.present && r.weekly_pct >= 0 && multi_left(r.weekly_pct) < left) left = multi_left(r.weekly_pct);
-        const bool now_low = left <= LOW_LEFT_PCT;
+        const bool now_low = low_pct > 0 && !is_hidden(i) && left <= low_pct;
         if (now_low && !low[i] && left < grab_left) { grab = i; grab_left = left; }
         if (!now_low) lv_obj_set_style_border_opa(rows[i].box, LV_OPA_TRANSP, 0);
         low[i] = now_low;
@@ -540,12 +550,12 @@ void multi_view_update(const MultiData* d) {
 void multi_view_tick(void) {
     if (!root) return;
     const bool show = enabled && have_data && lv_tick_get() - last_ms < MULTI_SHOW_MS;
-    // Low boxes flash their red border, twice a second.
+    // Low boxes keep a steady, half-strength red border (a flash was too much).
     const int phase = (int)((lv_tick_get() / 500) & 1);
     if (show && phase != flash_on) {
         flash_on = phase;
         for (int i = 0; i < MP_COUNT; i++)
-            if (low[i]) lv_obj_set_style_border_opa(rows[i].box, phase ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+            if (low[i]) lv_obj_set_style_border_opa(rows[i].box, LV_OPA_50, 0);
         // Waiting sessions' dots blink on the agents page.
         if (focus == AGENTS_PAGE)
             for (int i = 0; i < ag.count; i++)
@@ -568,9 +578,16 @@ bool multi_view_visible(void) { return shown; }
 void multi_view_cycle(int step) {
     if (!root) return;
     enabled = true;
-    // -1 (all), 0 Claude, 1 Codex, 2 Gemini, 3 agents, round and round.
-    const int pages = MP_COUNT + 2;
-    focus = (focus + 1 + step + 2 * pages) % pages - 1;
+    // All, then each shown provider in order, then agents, round and round.
+    int seq[MP_COUNT + 2], pages = 0;
+    seq[pages++] = -1;
+    for (int k = 0; k < MP_COUNT; k++)
+        if (!is_hidden(order[k])) seq[pages++] = order[k];
+    seq[pages++] = AGENTS_PAGE;
+    int at = 0;
+    for (int k = 0; k < pages; k++)
+        if (seq[k] == focus) at = k;
+    focus = seq[(at + step + 2 * pages) % pages];
     relayout();
     multi_view_tick();
 }
@@ -583,6 +600,7 @@ bool multi_view_tap(int x, int y) {
     } else {
         const int ry = y - lv_obj_get_y(root);
         for (int i = 0; i < MP_COUNT; i++) {
+            if (is_hidden(i)) continue;
             const int by = lv_obj_get_y(rows[i].box);
             if (ry >= by && ry < by + lv_obj_get_height(rows[i].box)) focus = i;
         }
@@ -590,6 +608,33 @@ bool multi_view_tap(int x, int y) {
     }
     relayout();
     return true;
+}
+
+static void clear_low(int i) {
+    low[i] = false;
+    if (rows[i].box) lv_obj_set_style_border_opa(rows[i].box, LV_OPA_TRANSP, 0);
+}
+
+void multi_view_set_boxes(const uint8_t o[3], uint8_t h) {
+    memcpy(order, o, sizeof order);
+    hidden = h & 0x7;
+    for (int i = 0; i < MP_COUNT; i++)
+        if (is_hidden(i)) clear_low(i);
+    if (focus >= 0 && focus < MP_COUNT && is_hidden(focus)) focus = -1;
+    relayout();
+}
+
+void multi_view_set_low(int pct) {
+    low_pct = pct;
+    // Clear what no longer counts; the next update judges afresh.
+    for (int i = 0; i < MP_COUNT; i++) {
+        if (!low[i]) continue;
+        const MultiRow& r = last.rows[i];
+        int left = 101;
+        if (r.present && r.session_pct >= 0) left = multi_left(r.session_pct);
+        if (r.present && r.weekly_pct >= 0 && multi_left(r.weekly_pct) < left) left = multi_left(r.weekly_pct);
+        if (!(pct > 0 && left <= pct)) clear_low(i);
+    }
 }
 
 void multi_view_agents(const AgentsData* d) {

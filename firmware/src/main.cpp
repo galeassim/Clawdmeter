@@ -12,6 +12,7 @@
 #include "ui_focus.h"
 #include "ui_ask.h"
 #include "ui_settings.h"
+#include "device_settings.h"
 #include "net.h"
 #include "ble.h"
 #include "performer.h"
@@ -219,6 +220,17 @@ static void check_serial_cmd() {
             else if (strcmp(cmd_buf, "settings") == 0) ui_settings_open();             // as a tap on the clock
             else if (strcmp(cmd_buf, "settings chime") == 0) ui_settings_toggle_chime(); // as a tap on the switch
             else if (strcmp(cmd_buf, "settings close") == 0) ui_settings_close();
+            else if (strncmp(cmd_buf, "settings ", 9) == 0) ui_settings_serial(cmd_buf + 9);
+            else if (strcmp(cmd_buf, "devset") == 0) devset_print();
+            else if (strcmp(cmd_buf, "mem") == 0) {
+                lv_mem_monitor_t mon;
+                lv_mem_monitor(&mon);
+                Serial.printf("mem: lvgl %lu of %lu free (biggest %lu, %d%% frag), heap %lu free (biggest %lu)\n",
+                              (unsigned long)mon.free_size, (unsigned long)mon.total_size,
+                              (unsigned long)mon.free_biggest_size, mon.frag_pct,
+                              (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                              (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+            }
             else if (strncmp(cmd_buf, "hit ", 4) == 0) {   // what a tap at x y would land on
                 int x = 0, y = 0;
                 sscanf(cmd_buf + 4, "%d %d", &x, &y);
@@ -378,6 +390,7 @@ void setup() {
     ui_settings_init(); // the device settings screen (tap the clock)
     ui_ask_init();      // permission prompts, above everything
     clawd_prefs_init();  // the saved device settings, before the app says otherwise
+    devset_init();       // quiet hours, dim, boxes, low, focus length, alert types
 
     Serial.printf("Dashboard ready (%s, %dx%d) %lu ms after boot, waiting for data on BLE...\n",
         board_caps().name, W, H, (unsigned long)millis());
@@ -530,6 +543,7 @@ static void button_run_release(ButtonSlot slot, ButtonRun* r) {
 
 void loop() {
     idle_tick();
+    devset_tick();
     lv_timer_handler();
     ui_tick_anim();
     multi_view_tick();
@@ -660,7 +674,10 @@ void loop() {
             if (agents_parse(rx, &ad)) {
                 if (ui_focus_quiet()) ad.chime = ad.jump = false;   // do not disturb
                 multi_view_agents(&ad);
-                if (ad.chime && device_chime_get()) sound_hal_chime();
+                for (int i = 0; i < ad.count; i++)
+                    if (ad.rows[i].state == AG_WORKING) devset_note_work();
+                if (ad.chime) devset_note_work();
+                if (ad.chime && devset_may_chime()) sound_hal_chime();
             } else Serial.println("agents parse error");
         } else if (multi_is(rx)) {
             MultiData md;
@@ -680,18 +697,21 @@ void loop() {
             // 5-hour session limit refilled → ding so the user knows they can
             // use Claude again (no-op on boards without sound). Gated on the
             // app's opt-in `c` (reset_chime); the `chime` serial cmd ignores it.
-            if (session_reset && usage.chime && device_chime_get()) {
+            if (sig.event_fired) devset_note_work();   // Claude is doing something
+            if (session_reset && usage.chime && devset_may_chime()) {
                 Serial.println("session reset detected — chime");
                 sound_hal_chime();
             }
             // Claude Code hook fired on the host: the same ding. Not gated on
             // `c`: the app only sets `b` when its alert chime is on.
-            if (usage.beep && device_chime_get()) {
+            if (usage.beep) devset_note_work();
+            if (usage.beep && devset_may_chime()) {
                 Serial.println("attention — chime");
                 sound_hal_chime();
             }
             if (usage.pace_marker >= 0) pace_marker_set(usage.pace_marker != 0);
             if (usage.device_chime >= 0) device_chime_sync(usage.device_chime != 0);
+            if (usage.alert_types >= 0) devset_alerts_sync((uint8_t)usage.alert_types);
             if (usage.btn_primary >= 0)   button_action_set(BTN_SLOT_PRIMARY, usage.btn_primary);
             if (usage.btn_secondary >= 0) button_action_set(BTN_SLOT_SECONDARY, usage.btn_secondary);
             if (usage.btn_pwr >= 0)       button_action_set(BTN_SLOT_PWR, usage.btn_pwr);
@@ -709,6 +729,7 @@ void loop() {
             if (usage.alert_msg[0]) {
                 Serial.println("attention — mascot");
                 idle_note_activity();
+                devset_note_work();
                 director_alert(usage.alert_msg);
             }
             if (usage.alert_clear) director_alert_clear();

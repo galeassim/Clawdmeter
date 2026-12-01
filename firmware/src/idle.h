@@ -20,3 +20,6 @@ bool idle_consume_wake_press(void);
 // sleeves, etc.). Callers use this to silently drop touch events while the
 // panel is dark.
 bool idle_is_asleep(void);
+
+// Dim the awake screen (quiet hours, no Claude or Codex activity), or undim.
+void idle_set_dim(bool dim);

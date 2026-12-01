@@ -8,6 +8,7 @@
 #include "theme.h"
 #include "ui_focus.h"
 #include "clawd_prefs.h"
+#include "device_settings.h"
 #include "hal/board_caps.h"
 #include "hal/sound_hal.h"
 
@@ -142,7 +143,7 @@ static void show(uint32_t id, const char* tool, const char* msg, const char* pro
     lv_obj_clear_flag(root, LV_OBJ_FLAG_HIDDEN);
     if (fresh) {
         idle_note_activity();                    // wake the panel
-        if (chime && device_chime_get() && !ui_focus_quiet()) sound_hal_chime();
+        if (chime && devset_may_chime() && !ui_focus_quiet()) sound_hal_chime();
         Serial.printf("ask: %lu shown\n", (unsigned long)id);
     }
 }
