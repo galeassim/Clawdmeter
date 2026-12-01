@@ -270,9 +270,10 @@ pub fn answer(state: &Path, id: u32, allow: bool) -> bool {
 }
 
 /// The device write: the request to show, or `{"ask":null}` to clear it.
-pub fn device_json(r: Option<&Request>) -> String {
+/// `chime`: the device chimes for it (the alert chime setting).
+pub fn device_json(r: Option<&Request>, chime: bool) -> String {
     match r {
-        Some(r) => json!({ "ask": { "id": r.id, "t": r.t, "m": r.m, "p": r.p } }).to_string(),
+        Some(r) => json!({ "ask": { "id": r.id, "t": r.t, "m": r.m, "p": r.p, "c": chime } }).to_string(),
         None => json!({ "ask": null }).to_string(),
     }
 }
@@ -333,8 +334,8 @@ mod tests {
         assert!(answer(&state, 1, true));
         assert!(!answer(&state, 9, true));
         assert_eq!(wait_answer(&state, 1, Duration::from_millis(50)), Some(true));
-        assert_eq!(device_json(Some(&r1)), r#"{"ask":{"id":1,"t":"Bash","m":"ls","p":"p"}}"#);
-        assert_eq!(device_json(None), r#"{"ask":null}"#);
+        assert_eq!(device_json(Some(&r1), false), r#"{"ask":{"id":1,"t":"Bash","m":"ls","p":"p","c":false}}"#);
+        assert_eq!(device_json(None, true), r#"{"ask":null}"#);
         let _ = fs::remove_dir_all(&state);
     }
 

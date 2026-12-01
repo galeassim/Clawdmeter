@@ -503,7 +503,7 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
             let open = crate::ask::next(&paths.state_dir, now, &ask_gate);
             let want = open.as_ref().map(|r| r.id);
             if ask_sent != Some(want) {
-                let json = crate::ask::device_json(open.as_ref());
+                let json = crate::ask::device_json(open.as_ref(), engine.settings().alert_chime);
                 match l.write(json.as_bytes()).await {
                     Ok(()) => {
                         log::info!("Ask: {}", want.map_or("cleared".to_owned(), |id| format!("showing {id}")));

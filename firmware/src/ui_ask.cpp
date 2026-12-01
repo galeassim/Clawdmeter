@@ -85,7 +85,7 @@ static void hide(void) {
     if (root) lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
 }
 
-static void show(uint32_t id, const char* tool, const char* msg, const char* proj) {
+static void show(uint32_t id, const char* tool, const char* msg, const char* proj, bool chime) {
     const bool fresh = !open_ || id != open_id;
     open_ = true;
     open_id = id;
@@ -102,7 +102,7 @@ static void show(uint32_t id, const char* tool, const char* msg, const char* pro
     lv_obj_clear_flag(root, LV_OBJ_FLAG_HIDDEN);
     if (fresh) {
         idle_note_activity();                    // wake the panel
-        if (!ui_focus_quiet()) sound_hal_chime();
+        if (chime && !ui_focus_quiet()) sound_hal_chime();
         Serial.printf("ask: %lu shown\n", (unsigned long)id);
     }
 }
@@ -127,7 +127,7 @@ void ui_ask_handle(const char* json) {
     const uint32_t id = a["id"] | 0u;
     if (id == answered_id && !open_) return;   // answered here; the app hasn't caught up
     test_mode = false;
-    show(id, a["t"] | "", a["m"] | "", a["p"] | "");
+    show(id, a["t"] | "", a["m"] | "", a["p"] | "", a["c"] | true);
 }
 
 static bool inside(lv_obj_t* o, int x, int y) {
@@ -155,5 +155,5 @@ bool ui_ask_open(void) { return open_; }
 
 void ui_ask_test(void) {
     test_mode = true;
-    show(1, "Bash", "git push origin main", "Clawdmeter");
+    show(1, "Bash", "git push origin main", "Clawdmeter", true);
 }

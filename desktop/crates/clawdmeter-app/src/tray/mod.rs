@@ -225,6 +225,8 @@ enum Click {
     /// Switch the chime on this computer (`desktop_chime`), as the
     /// Overview's switch does.
     Chime,
+    /// Switch the device's alert chime (`alert_chime`), as Settings does.
+    BoardChime,
     /// Show this account on the device ([`device_pick`]).
     DeviceAccount(Option<usize>),
 }
@@ -309,6 +311,8 @@ struct Items {
     refresh: MenuItem,
     /// The chime on this computer (`desktop_chime`): the Overview's switch.
     chime: CheckMenuItem,
+    /// The device's alert chime (`alert_chime`): the Settings switch.
+    board_chime: CheckMenuItem,
     update: MenuItem,
     /// "Show on device", with two or more accounts ([`device_menu`]).
     device: Option<(Submenu, Vec<CheckMenuItem>)>,
@@ -330,6 +334,7 @@ impl Items {
             resets: MenuItem::with_id("resets", "Resets  –", true, None),
             refresh: MenuItem::with_id("refresh", "Refresh usage", true, None),
             chime: CheckMenuItem::with_id("chime", "Chime on this computer", true, false, None),
+            board_chime: CheckMenuItem::with_id("board-chime", "Chime on the device", true, false, None),
             update: MenuItem::with_id("update", "Update firmware…", true, None),
             device: device_menu(shape.device_accounts),
         };
@@ -352,7 +357,7 @@ impl Items {
         if shape.resets {
             list.push(&it.resets);
         }
-        list.extend([&sep2 as &dyn tray_icon::menu::IsMenuItem, &it.refresh, &it.chime, &sep3, &open, &settings]);
+        list.extend([&sep2 as &dyn tray_icon::menu::IsMenuItem, &it.refresh, &it.chime, &it.board_chime, &sep3, &open, &settings]);
         if shape.update {
             list.push(&it.update);
         }
@@ -412,6 +417,7 @@ impl Items {
         self.refresh.set_text(refresh);
         self.refresh.set_enabled(can_refresh);
         self.chime.set_checked(settings.desktop_chime);
+        self.board_chime.set_checked(settings.alert_chime);
         if let Some(u) = offer {
             self.update.set_text(format!("{}…", u.label()));
         }
@@ -429,6 +435,7 @@ impl Items {
             "settings" => open(Page::Settings),
             "refresh" => Click::App(AppCommand::Refresh),
             "chime" => Click::Chime,
+            "board-chime" => Click::BoardChime,
             "update" => open(update_page),
             "quit" => Click::App(AppCommand::Quit),
             other => return device_pick(other).map(Click::DeviceAccount),
@@ -619,6 +626,22 @@ impl TrayApp {
         self.menu_at = 0;
     }
 
+    /// Switch the device's alert chime (`alert_chime`, the Settings switch),
+    /// saved the same way as [`Self::toggle_desktop_chime`].
+    #[cfg(not(target_os = "macos"))]
+    fn toggle_board_chime(&mut self) {
+        let mut on = self.settings.alert_chime;
+        let saved = crate::ui::settings::write_settings(&self.paths, |s, _| {
+            s.alert_chime = !s.alert_chime;
+            on = s.alert_chime;
+        });
+        match saved {
+            Ok(()) => self.settings.alert_chime = on,
+            Err(e) => log::warn!("couldn't save alert_chime: {e}"),
+        }
+        self.menu_at = 0;
+    }
+
     /// Show `pick` on the device (`None`: the latest active account; else the
     /// `i`th account the menu listed), as the Overview's drop-down does:
     /// saved, so the daemon takes it at once.
@@ -746,6 +769,7 @@ impl TrayApp {
                     }
                 }
                 Some(Click::Chime) => self.toggle_desktop_chime(),
+                Some(Click::BoardChime) => self.toggle_board_chime(),
                 Some(Click::DeviceAccount(pick)) => self.choose_device_account(pick),
                 None => {}
             }
