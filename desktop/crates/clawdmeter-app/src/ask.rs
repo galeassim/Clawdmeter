@@ -175,8 +175,11 @@ pub fn describe(v: &Value) -> Option<(String, String, String)> {
 /// one with a single choice of 2 to 4 options ([`question`]); anything else
 /// (several questions, multi-select) stays in the app.
 pub fn would_prompt(v: &Value) -> bool {
-    let question = v.get("tool_name").and_then(Value::as_str) == Some("AskUserQuestion");
-    (!question || self::question(v).is_some()) && !matches!(v.get("permission_mode").and_then(Value::as_str), Some("dontAsk" | "bypassPermissions"))
+    if v.get("tool_name").and_then(Value::as_str) == Some("AskUserQuestion") {
+        // A question waits on the user in every mode, bypass included.
+        return self::question(v).is_some();
+    }
+    !matches!(v.get("permission_mode").and_then(Value::as_str), Some("dontAsk" | "bypassPermissions"))
 }
 
 /// A question the device can answer: one question, single choice, 2 to 4
@@ -244,7 +247,7 @@ pub fn hook(input: &str, state: &Path, now: i64, wait: Duration) -> Option<Strin
     let sess: String = v.get("session_id").and_then(Value::as_str).unwrap_or("-").chars().take(8).collect();
     let trace = |what: &str| trace(state, now, &sess, tool, mode, what);
     if !would_prompt(&v) {
-        trace("skipped: no yes/no prompt");
+        trace("skipped: nothing the device can answer");
         return None;
     }
     let (t, m, p) = describe(&v)?;
@@ -311,7 +314,9 @@ pub fn next(state: &Path, now: i64, gate: &Gate) -> Option<Request> {
     for r in all(state, now) {
         if gate.resolved(&r) {
             let _ = fs::remove_file(req_file(state, r.id));
-        } else if gate.waiting(&r) {
+        } else if !r.o.is_empty() || gate.waiting(&r) {
+            // A question always waits on the user; a permission prompt only
+            // once Claude Code says so.
             ready.push(r);
         }
     }
@@ -434,6 +439,9 @@ mod tests {
         let v = json!({"tool_name":"AskUserQuestion","permission_mode":"default","cwd":"/p","tool_input":{"questions":[
             {"question":"Which one?","header":"Pick","multiSelect":false,"options":[{"label":"Red","description":"r"},{"label":"Blue","description":"b"}]}]}});
         assert!(would_prompt(&v));
+        let mut bypass = v.clone();
+        bypass["permission_mode"] = json!("bypassPermissions");
+        assert!(would_prompt(&bypass), "a question asks in every mode");
         assert_eq!(describe(&v), Some(("Pick".into(), "Which one?".into(), "p".into())));
         let (q, o) = question(&v).unwrap();
         let r = Request { id: 5, q, o, ..Default::default() };
