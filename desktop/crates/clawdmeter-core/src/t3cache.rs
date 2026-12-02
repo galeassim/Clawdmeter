@@ -187,6 +187,12 @@ pub struct Row {
     pub rn: Option<String>,
     /// Age of the numbers in whole minutes.
     pub a: i64,
+    /// The burn-rate forecast for the box ("Week out Thu 3 PM").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fo: Option<String>,
+    /// 1: the forecast runs out before the reset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fx: Option<u8>,
 }
 
 /// The `mp` write.
@@ -194,6 +200,9 @@ pub struct Row {
 pub struct Multi {
     /// One row per provider with numbers, in screen order.
     pub mp: Vec<Row>,
+    /// Clawd's pointer to the provider with headroom.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hd: Option<String>,
 }
 
 impl Multi {
@@ -222,13 +231,15 @@ where
             format!("{} {}", d.format("%b"), d.day())
         }),
         a: ((now - l.checked_at).num_seconds().max(0)) / 60,
+        fo: None,
+        fx: None,
     }
 }
 
 /// The `mp` write for `limits` (screen order), `None` when nothing is known.
 pub fn multi(limits: &[(Source, Option<Limits>)], now: DateTime<Utc>) -> Option<Multi> {
     let mp: Vec<Row> = limits.iter().filter_map(|(s, l)| l.as_ref().map(|l| row_in(*s, l, now, &Local))).collect();
-    (!mp.is_empty()).then_some(Multi { mp })
+    (!mp.is_empty()).then_some(Multi { mp, hd: None })
 }
 
 #[cfg(test)]

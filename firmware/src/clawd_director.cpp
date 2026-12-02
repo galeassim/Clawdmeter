@@ -418,6 +418,8 @@ void director_init(void) {
     }
 }
 
+bool director_alerting(void) { return attention_on; }
+
 DirectorRoom director_room(void) { return face_visible() ? ROOM_FACE : ROOM_METERS; }
 
 const char* director_beat_name(void) { return BEAT_NAMES[beat]; }

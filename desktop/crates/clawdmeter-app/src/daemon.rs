@@ -17,6 +17,7 @@ use clawdmeter_core::backoff;
 use clawdmeter_core::codex::{self, CodexCache};
 use clawdmeter_core::engine::PollPlan;
 use clawdmeter_core::events::EventTail;
+use clawdmeter_core::forecast::{self, Forecaster};
 use clawdmeter_core::platform::AppearanceWatch;
 use clawdmeter_core::probe;
 use clawdmeter_core::t3cache::{self, Source};
@@ -91,6 +92,10 @@ pub struct Status {
     pub last_write_at: Option<i64>,
     /// `claude` CLI path in use (None = not found).
     pub claude: Option<PathBuf>,
+    /// The burn-rate forecast, one sentence per provider with one.
+    pub forecast: Vec<String>,
+    /// Clawd's pointer to the provider with headroom.
+    pub forecast_hint: Option<String>,
 }
 
 /// Handle held by the UI.
@@ -247,6 +252,10 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
     // The last `mp` write: its JSON and when it went out.
     let mut multi_sent: Option<(String, i64)> = None;
     let mut multi_checked = 0;
+    // The burn-rate forecast's readings, kept across restarts.
+    let forecast_file = paths.state_dir.join("forecast.json");
+    let mut forecaster = Forecaster::load(&forecast_file);
+    let mut outlook = Outlook::default();
     // Claude and Codex sessions for the agents view, and the last `ag` write.
     let mut agents = clawdmeter_core::agents::Tracker::new(&paths.events_log(), &paths.home);
     let mut agents_sent: Option<(String, i64)> = None;
@@ -601,10 +610,29 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
         }
 
         // ---- all providers ----
-        if let Some(l) = &link {
-            if !wrote_main && now - multi_checked >= MULTI_EVERY {
-                multi_checked = now;
-                if let Some(json) = multi_json(Some(&engine), now) {
+        if now - multi_checked >= MULTI_EVERY {
+            multi_checked = now;
+            let limits = multi_limits(Some(&engine), now);
+            let mut added = false;
+            for (s, l) in &limits {
+                if let Some(l) = l {
+                    added |= forecaster.observe(*s, l, now);
+                }
+            }
+            if added {
+                if let Err(e) = forecaster.save(&forecast_file) {
+                    log::warn!("couldn't save the forecast history: {e}");
+                }
+            }
+            let next = Outlook::of(&forecaster, &limits, now);
+            if next.hint != outlook.hint {
+                if let Some(h) = &next.hint {
+                    log::info!("forecast: {h}");
+                }
+            }
+            outlook = next;
+            if let (Some(l), false) = (&link, wrote_main) {
+                if let Some(json) = multi_json(&limits, &outlook, now) {
                     let due = multi_sent.as_ref().is_none_or(|(j, at)| *j != json || now - at >= MULTI_KEEPALIVE);
                     if due {
                         log::info!("All providers: {json}");
@@ -647,6 +675,8 @@ pub async fn run(paths: Paths, mut commands: mpsc::UnboundedReceiver<Command>, s
             engine: engine.status(now),
             last_write_at,
             claude: claude.clone(),
+            forecast: outlook.lines.clone(),
+            forecast_hint: outlook.hint.clone(),
         });
     }
 }
@@ -660,12 +690,13 @@ async fn drop_link(link: &mut Option<Link>) {
     }
 }
 
-/// The `mp` write: T3 Code's cached limits for every provider, with the
-/// engine's own Claude and Codex readings standing in when T3's are stale.
-fn multi_json(engine: Option<&Engine>, now: i64) -> Option<String> {
-    let dir = t3cache::default_dir()?;
-    let at = chrono::DateTime::from_timestamp(now, 0)?;
-    let limits: Vec<_> = Source::ALL
+/// Every provider's limits: T3 Code's cache, with the engine's own Claude
+/// and Codex readings standing in when T3's are stale.
+fn multi_limits(engine: Option<&Engine>, now: i64) -> Vec<(Source, Option<t3cache::Limits>)> {
+    let (Some(dir), Some(at)) = (t3cache::default_dir(), chrono::DateTime::from_timestamp(now, 0)) else {
+        return Vec::new();
+    };
+    Source::ALL
         .iter()
         .map(|&s| {
             let own = s
@@ -674,8 +705,47 @@ fn multi_json(engine: Option<&Engine>, now: i64) -> Option<String> {
                 .map(|(r, read_at)| t3cache::from_reading(r, read_at, at));
             (s, t3cache::choose(t3cache::read(&dir, s), own, at))
         })
-        .collect();
-    let json = t3cache::multi(&limits, at)?.to_json();
+        .collect()
+}
+
+/// The burn-rate forecast as shown: each provider's box text, the
+/// Overview's sentences, and Clawd's pointer to headroom.
+#[derive(Debug, Clone, Default)]
+struct Outlook {
+    /// Per provider: (box text, runs out before its reset).
+    boxes: Vec<(Source, String, bool)>,
+    /// One sentence per provider with a forecast.
+    lines: Vec<String>,
+    hint: Option<String>,
+}
+
+impl Outlook {
+    fn of(fc: &Forecaster, limits: &[(Source, Option<t3cache::Limits>)], now: i64) -> Self {
+        let twelve = clawdmeter_core::platform::prefers_12h();
+        let tz = chrono::Local;
+        let fs: Vec<_> =
+            limits.iter().filter(|(_, l)| l.is_some()).filter_map(|(s, _)| fc.forecast(*s, now)).collect();
+        let left: Vec<_> = limits.iter().map(|(s, l)| (*s, l.as_ref().and_then(forecast::least_left))).collect();
+        Outlook {
+            boxes: fs.iter().map(|f| (f.source, f.short(now, &tz, twelve), f.runs_out())).collect(),
+            lines: fs.iter().map(|f| f.sentence(now, &tz, twelve)).collect(),
+            hint: forecast::headroom_hint(&fs, &left, now, &tz, twelve),
+        }
+    }
+}
+
+/// The `mp` write for `limits`, with the forecast.
+fn multi_json(limits: &[(Source, Option<t3cache::Limits>)], outlook: &Outlook, now: i64) -> Option<String> {
+    let at = chrono::DateTime::from_timestamp(now, 0)?;
+    let mut m = t3cache::multi(limits, at)?;
+    for row in &mut m.mp {
+        if let Some((_, text, out)) = outlook.boxes.iter().find(|(s, _, _)| s.code() == row.p) {
+            row.fo = Some(text.clone());
+            row.fx = out.then_some(1);
+        }
+    }
+    m.hd = outlook.hint.clone();
+    let json = m.to_json();
     (json.len() <= MAX_WRITE).then_some(json)
 }
 
@@ -778,8 +848,14 @@ pub fn once(paths: &Paths) -> i32 {
     if let Some(w) = engine.next_write(now, host) {
         println!("{}", String::from_utf8_lossy(&w.payload.encode(MAX_WRITE)));
     }
-    if let Some(json) = multi_json(Some(&engine), now) {
+    let limits = multi_limits(Some(&engine), now);
+    let forecaster = Forecaster::load(&paths.state_dir.join("forecast.json"));
+    let outlook = Outlook::of(&forecaster, &limits, now);
+    if let Some(json) = multi_json(&limits, &outlook, now) {
         println!("All providers: {json}");
+    }
+    for line in &outlook.lines {
+        println!("Forecast: {line}");
     }
     let (list, _, _) = clawdmeter_core::agents::Tracker::new(&paths.events_log(), &paths.home).poll(now);
     println!("Agents: {}", clawdmeter_core::agents::to_json(&list, now, false, false));

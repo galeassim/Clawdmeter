@@ -257,6 +257,15 @@ static void check_serial_cmd() {
                 MultiData md;
                 if (multi_parse("{\"mp\":[{\"p\":\"cl\",\"s\":40,\"sr\":120,\"w\":30,\"wr\":7000,\"wf\":10,\"rc\":5,\"rn\":\"Dec 10\"},{\"p\":\"cx\",\"w\":94,\"wr\":4000,\"rc\":3,\"rn\":\"Dec 1\"},{\"p\":\"gm\",\"s\":0,\"sr\":-1,\"w\":0,\"wr\":-1}]}", &md)) multi_view_update(&md);
             }
+            else if (strcmp(cmd_buf, "allview forecast") == 0) {   // test: forecasts, no Gemini, Clawd's pointer
+                MultiData md;
+                if (multi_parse("{\"mp\":[{\"p\":\"cl\",\"w\":78,\"wr\":4000,\"wf\":10,\"rc\":5,\"rn\":\"Dec 10\",\"fo\":\"Week out Thu 3 PM\",\"fx\":1},"
+                                "{\"p\":\"cx\",\"w\":24,\"wr\":8000,\"rc\":3,\"fo\":\"Lasts to reset\"}],"
+                                "\"hd\":\"Claude weekly runs out Thu 3 PM. Codex has room.\"}", &md)) {
+                    multi_view_update(&md);
+                    director_alert(md.hint);
+                }
+            }
             else if (strcmp(cmd_buf, "ble") == 0) ble_print_status();
             else if (strcmp(cmd_buf, "disconnect") == 0) ble_disconnect_all();
             else if (strcmp(cmd_buf, "unpair") == 0) {
@@ -689,8 +698,19 @@ void loop() {
             } else Serial.println("agents parse error");
         } else if (multi_is(rx)) {
             MultiData md;
-            if (multi_parse(rx, &md)) multi_view_update(&md);
-            else Serial.println("all-providers parse error");
+            if (multi_parse(rx, &md)) {
+                multi_view_update(&md);
+                // A new pointer to headroom: Clawd points it out, once per text,
+                // never over an alert that is already up.
+                static char last_hint[sizeof md.hint];
+                if (!md.hint[0]) {
+                    last_hint[0] = '\0';
+                } else if (strcmp(md.hint, last_hint) != 0 && !director_alerting() && !ui_focus_quiet()) {
+                    Serial.printf("forecast: %s\n", md.hint);
+                    director_alert(md.hint);
+                    memcpy(last_hint, md.hint, sizeof last_hint);
+                }
+            } else Serial.println("all-providers parse error");
         } else if (parse_json(rx, &usage)) {
             // Fast + slow clock bookkeeping: rate sample (replays skipped),
             // hook activity lift, event dedupe. See signals.h.

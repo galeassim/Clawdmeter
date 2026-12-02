@@ -20,6 +20,13 @@ static int32_t mins_field(JsonVariant v) {
     return n < 0 ? -1 : n;
 }
 
+static void copy_str(char* dst, size_t cap, const char* src) {
+    size_t n = strlen(src);
+    if (n >= cap) n = cap - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
 bool multi_parse(const char* json, MultiData* out) {
     JsonDocument doc;
     if (deserializeJson(doc, json)) return false;
@@ -45,10 +52,13 @@ bool multi_parse(const char* json, MultiData* out) {
         if (n >= sizeof(row.resets_next)) n = sizeof(row.resets_next) - 1;
         memcpy(row.resets_next, rn, n);
         row.resets_next[n] = '\0';
+        copy_str(row.forecast, sizeof row.forecast, r["fo"] | "");
+        row.forecast_out = (r["fx"] | 0) == 1;
         row.age_min = r["a"] | 0;
         if (row.age_min < 0) row.age_min = 0;
         if (row.session_pct < 0 && row.weekly_pct < 0) row.present = false;
     }
+    copy_str(d.hint, sizeof d.hint, doc["hd"] | "");
     d.valid = true;
     *out = d;
     return true;

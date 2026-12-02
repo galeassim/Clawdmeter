@@ -150,6 +150,12 @@ pub struct StatusSnapshot {
     /// `ResetCredits::MAX_EXPIRIES`); empty when unknown.
     #[serde(default)]
     pub resets_expiries: Vec<i64>,
+    /// The burn-rate forecast: one sentence per provider with enough readings.
+    #[serde(default)]
+    pub forecast: Vec<String>,
+    /// Clawd's pointer to the provider with headroom, when one runs short.
+    #[serde(default)]
+    pub forecast_hint: Option<String>,
 }
 
 impl StatusSnapshot {
@@ -219,6 +225,8 @@ impl StatusSnapshot {
             codex: reading.is_some_and(|r| r.provider == clawdmeter_core::usage::Provider::Codex),
             resets_held: resets.as_ref().map(|c| c.held),
             resets_expiries: resets.map(|c| c.expiries.iter().map(|t| t.timestamp()).collect()).unwrap_or_default(),
+            forecast: s.forecast.clone(),
+            forecast_hint: s.forecast_hint.clone(),
         }
     }
 
@@ -516,6 +524,7 @@ mod tests {
             },
             last_write_at: last_write,
             claude: None,
+            ..Default::default()
         }
     }
 

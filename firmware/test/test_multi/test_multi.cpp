@@ -116,6 +116,20 @@ static void test_pace(void) {
     TEST_ASSERT_EQUAL_STRING("", b);
 }
 
+static void test_forecast_fields(void) {
+    MultiData d;
+    TEST_ASSERT_TRUE(multi_parse(
+        "{\"mp\":[{\"p\":\"cl\",\"w\":80,\"wr\":3000,\"a\":0,\"fo\":\"Week out Thu 3 PM\",\"fx\":1},"
+        "{\"p\":\"cx\",\"w\":20,\"wr\":3000,\"a\":0,\"fo\":\"Lasts to reset\"}],"
+        "\"hd\":\"Claude weekly runs out Thu 3 PM. Codex has room.\"}", &d));
+    TEST_ASSERT_EQUAL_STRING("Week out Thu 3 PM", d.rows[MP_CLAUDE].forecast);
+    TEST_ASSERT_TRUE(d.rows[MP_CLAUDE].forecast_out);
+    TEST_ASSERT_EQUAL_STRING("Lasts to reset", d.rows[MP_CODEX].forecast);
+    TEST_ASSERT_FALSE(d.rows[MP_CODEX].forecast_out);
+    TEST_ASSERT_EQUAL_STRING("", d.rows[MP_GEMINI].forecast);
+    TEST_ASSERT_EQUAL_STRING("Claude weekly runs out Thu 3 PM. Codex has room.", d.hint);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_detects_only_multi_writes);
@@ -126,5 +140,6 @@ int main(int, char**) {
     RUN_TEST(test_left_and_countdown);
     RUN_TEST(test_layout_shapes);
     RUN_TEST(test_pace);
+    RUN_TEST(test_forecast_fields);
     return UNITY_END();
 }

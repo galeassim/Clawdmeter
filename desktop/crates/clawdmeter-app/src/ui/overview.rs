@@ -451,6 +451,33 @@ fn resets_card(t: &Theme, held: u32, expires_at: &[i64], inner_w: f32) -> impl I
     div().flex().flex_col().p(px(16.)).rounded(px(R_M)).bg(t.panel).font_family(FONT_BODY).child(header).child(body)
 }
 
+/// The burn-rate forecast: one line per provider with enough readings, and
+/// Clawd's pointer to headroom when one runs out before its reset.
+fn forecast_card(t: &Theme, lines: &[String], hint: Option<&str>) -> impl IntoElement {
+    let line = |text: &String| {
+        let short = text.contains("runs out") || text.contains("is reached");
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(15.))
+            .text_color(if short { t.text } else { t.dim })
+            .child(dot(t, if short { Tone::Warn } else { Tone::Ok }))
+            .child(text.clone())
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .p(px(16.))
+        .rounded(px(R_M))
+        .bg(t.panel)
+        .font_family(FONT_BODY)
+        .child(div().text_size(px(22.)).line_height(px(28.)).text_color(t.text).child("Forecast"))
+        .children(lines.iter().map(line))
+        .children(hint.map(|h| div().mt(px(4.)).text_size(px(15.)).text_color(t.accent).child(h.to_owned())))
+}
+
 impl Render for OverviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::for_appearance(window.appearance());
@@ -601,6 +628,9 @@ impl Render for OverviewView {
                     .collect()
             };
             page = page.child(div().flex().flex_col().gap(px(12.)).children(meters));
+        }
+        if !s.forecast.is_empty() {
+            page = page.child(forecast_card(&t, &s.forecast, s.forecast_hint.as_deref()));
         }
         if let Some(tag) = self.firmware_nudge() {
             let v = tag.trim_start_matches('v').to_owned();

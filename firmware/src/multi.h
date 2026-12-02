@@ -15,6 +15,10 @@
 //   w   weekly % used (absent: no weekly window)   wr  minutes to its reset, -1 unknown
 //   wf  Claude's Fable weekly % used               rc  reset credits held
 //   rn  the soonest held credit's expiry ("Dec 1") a   age of the numbers in minutes
+//   fo  the burn-rate forecast ("Week out Thu 3 PM", "Lasts to reset")
+//   fx  1: the forecast runs out before the reset
+// Top level, `hd`: Clawd's pointer to the provider with headroom, when one
+// runs short ("Claude weekly runs out Thu 3 PM. Codex has room.").
 // A provider missing from `mp` has no numbers: its row says so.
 
 enum MultiProvider { MP_CLAUDE, MP_CODEX, MP_GEMINI, MP_COUNT };
@@ -32,11 +36,14 @@ struct MultiRow {
     int16_t resets_held;      // -1: unknown
     char    resets_next[8];   // "" unknown
     int32_t age_min;
+    char    forecast[32];     // "" none yet
+    bool    forecast_out;     // runs out before its reset
 };
 
 struct MultiData {
     bool     valid;
     MultiRow rows[MP_COUNT];
+    char     hint[112];       // "" none
 };
 
 // The write is an all-providers one (has a top-level "mp" key).

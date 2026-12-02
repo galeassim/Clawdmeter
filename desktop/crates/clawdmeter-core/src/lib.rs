@@ -33,6 +33,7 @@ pub mod codex;
 pub mod config;
 pub mod engine;
 pub mod events;
+pub mod forecast;
 pub mod launch;
 pub mod oauth;
 pub mod paths;

@@ -72,6 +72,7 @@ void director_set_attn_anim(int seconds);
 void director_set_trace(bool on);
 
 DirectorRoom director_room(void);
+bool         director_alerting(void);   // an alert is up
 const char*  director_beat_name(void);
 
 // QA hook for the `clawd <beat>` serial command: start a beat now so it can

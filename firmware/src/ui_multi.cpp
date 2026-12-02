@@ -40,6 +40,7 @@ struct RowW {
     lv_obj_t* extra;
     lv_obj_t* none;
     lv_obj_t* detail;  // full screen: credits and age, at the bottom
+    lv_obj_t* fc;      // the burn-rate forecast, under the meters
     MeterW    m[3];   // [2]: Fable, in the full-screen view
 };
 
@@ -151,7 +152,9 @@ void multi_view_init(void) {
         r.extra = text(r.box, &font_styrene_20);
         lv_obj_set_style_text_align(r.extra, LV_TEXT_ALIGN_RIGHT, 0);
         r.none = text(r.box, &font_styrene_20);
-        lv_label_set_text(r.none, "no data");
+        // Gemini's only source is T3 Code's cache.
+        lv_label_set_text(r.none, i == MP_GEMINI ? "No numbers from T3 Code yet" : "No numbers yet");
+        r.fc = text(r.box, &font_styrene_16);
         r.detail = text(r.box, &font_styrene_20);
         lv_obj_set_style_text_line_space(r.detail, 6, 0);
         lv_obj_add_flag(r.detail, LV_OBJ_FLAG_HIDDEN);
@@ -335,6 +338,7 @@ static int draw_row(int i, int full_h) {
     const int bottom_pad = ML.inner_pad + 4;
     for (MeterW& m : r.m) hide_meter(&m);
     lv_obj_add_flag(r.detail, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(r.fc, LV_OBJ_FLAG_HIDDEN);
     if (!d.present) {
         lv_obj_clear_flag(r.none, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_style_text_color(r.none, THEME_DIM, 0);
@@ -347,8 +351,12 @@ static int draw_row(int i, int full_h) {
         // Full screen: every window as its own wide meter with a pace line,
         // Fable included, centred above a detail block (credits, age).
         int len = 0, lines = 0;
+        if (d.forecast[0]) {
+            len += snprintf(buf + len, sizeof buf - len, "%s", d.forecast);
+            lines++;
+        }
         if (d.resets_held >= 0) {
-            len += snprintf(buf + len, sizeof buf - len, "%d reset credit%s held", d.resets_held,
+            len += snprintf(buf + len, sizeof buf - len, "%s%d reset credit%s held", lines ? "\n" : "", d.resets_held,
                             d.resets_held == 1 ? "" : "s");
             lines++;
         }
@@ -386,20 +394,29 @@ static int draw_row(int i, int full_h) {
         }
         return full_h;
     }
+    int b;
     if (has_s && has_w) {
         const int hw = (iw - 16) / 2;
         const int b0 = draw_meter(&r.m[0], ML.inner_pad, top, hw, false, d.session_pct, d.session_reset,
                                   "5-hour", -1, MULTI_5H_MIN);
         const int b1 = draw_meter(&r.m[1], ML.inner_pad + hw + 16, top, hw, false, d.weekly_pct,
                                   d.weekly_reset, "weekly", d.fable_pct, MULTI_WEEK_MIN);
-        return (b0 > b1 ? b0 : b1) + bottom_pad;
+        b = b0 > b1 ? b0 : b1;
     } else if (has_w) {
-        return draw_meter(&r.m[0], ML.inner_pad, top, iw, true, d.weekly_pct, d.weekly_reset,
-                          "left this week", d.fable_pct, MULTI_WEEK_MIN) + bottom_pad;
+        b = draw_meter(&r.m[0], ML.inner_pad, top, iw, true, d.weekly_pct, d.weekly_reset,
+                       "left this week", d.fable_pct, MULTI_WEEK_MIN);
     } else {
-        return draw_meter(&r.m[0], ML.inner_pad, top, iw, true, d.session_pct, d.session_reset,
-                          "left this 5-hour", -1, MULTI_5H_MIN) + bottom_pad;
+        b = draw_meter(&r.m[0], ML.inner_pad, top, iw, true, d.session_pct, d.session_reset,
+                       "left this 5-hour", -1, MULTI_5H_MIN);
     }
+    if (d.forecast[0]) {
+        lv_label_set_text(r.fc, d.forecast);
+        lv_obj_set_style_text_color(r.fc, d.forecast_out ? THEME_AMBER : THEME_DIM, 0);
+        lv_obj_set_pos(r.fc, ML.inner_pad, b + 4);
+        lv_obj_clear_flag(r.fc, LV_OBJ_FLAG_HIDDEN);
+        b += 4 + font_styrene_16.line_height;
+    }
+    return b + bottom_pad;
 }
 static lv_color_t agent_color(AgentState s) {
     return s == AG_WAITING ? THEME_AMBER : s == AG_WORKING ? THEME_GREEN : THEME_DIM;
