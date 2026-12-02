@@ -55,11 +55,35 @@ static void test_age(void) {
     agents_fmt_age(1620, b, sizeof b); TEST_ASSERT_EQUAL_STRING("1d 3h", b);
 }
 
+static void test_stuck(void) {
+    AgentsData d;
+    TEST_ASSERT_TRUE(agents_parse(
+        "{\"ag\":[[\"cl\",\"r\",40,\"Quiet\",25],[\"cx\",\"r\",3,\"Loop\",255],"
+        "[\"cl\",\"r\",2,\"Fresh\"],[\"cl\",\"w\",9,\"Wait\",30]]}", &d));
+    TEST_ASSERT_EQUAL(25, d.rows[0].quiet);
+    TEST_ASSERT_EQUAL(0, d.rows[2].quiet);
+    TEST_ASSERT_EQUAL(2, agents_mark_stuck(&d, true, 20));
+    TEST_ASSERT_EQUAL(AG_STUCK_QUIET, d.rows[0].stuck);
+    TEST_ASSERT_EQUAL(AG_STUCK_LOOP, d.rows[1].stuck);
+    TEST_ASSERT_EQUAL(AG_NOT_STUCK, d.rows[2].stuck);
+    TEST_ASSERT_EQUAL(AG_NOT_STUCK, d.rows[3].stuck);   // waiting is not stuck
+    TEST_ASSERT_EQUAL(1, agents_mark_stuck(&d, true, 30));
+    TEST_ASSERT_EQUAL(0, agents_mark_stuck(&d, false, 20));
+    agents_mark_stuck(&d, true, 20);
+    char buf[80];
+    agents_stuck_text(d.rows[0], buf, sizeof buf);
+    TEST_ASSERT_EQUAL_STRING("Quiet: no tool call in 25 min", buf);
+    agents_stuck_text(d.rows[1], buf, sizeof buf);
+    TEST_ASSERT_EQUAL_STRING("Loop: same command failing", buf);
+    TEST_ASSERT_NOT_EQUAL(agents_row_key(d.rows[0]), agents_row_key(d.rows[1]));
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_parses_rows_and_flags);
     RUN_TEST(test_empty_and_bad);
     RUN_TEST(test_caps_rows_and_title);
     RUN_TEST(test_age);
+    RUN_TEST(test_stuck);
     return UNITY_END();
 }

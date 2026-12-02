@@ -10,6 +10,8 @@
 //                    which are hidden
 //   low warning      a box flashes red at this % left or less (0 = off)
 //   focus length     the focus timer's block (ui_focus.h)
+//   stuck nudge      a working agent quiet this many minutes, or looping on
+//                    one failing command, is marked and nudged (agents.h)
 //   alert types      the app's `alert_on`, sent here in `ch` bits 1 to 4, back as
 //                    {"set":{"ao":N}}: bit 0 permission, 1 question, 2 idle,
 //                    3 elicitation
@@ -31,6 +33,8 @@ struct DevSettings {
     uint8_t order[3];     // MultiProvider indexes, first box first
     uint8_t hidden;       // bit per MultiProvider
     uint8_t alerts;       // DEVSET_ALERT_* bits
+    bool    stuck_on;     // mark and nudge stuck agents
+    uint8_t stuck_min;    // quiet this long is stuck
 };
 
 void               devset_init(void);       // after multi_view_init() and ui_focus_init()

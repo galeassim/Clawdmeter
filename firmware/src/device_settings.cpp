@@ -8,7 +8,7 @@
 #include "ui_focus.h"
 #include "ui_multi.h"
 
-#define DEVSET_VERSION      1
+#define DEVSET_VERSION      2
 #define ALERTS_HOLD_MS      15000   // set here; the app's copy lags a payload or two
 #define QUIET_TAP_LIFT_MS   60000   // a tap in quiet hours lights the screen this long
 #define CHECK_MS            1000
@@ -20,6 +20,7 @@ static DevSettings s = {
     25,                     // focus 25 min
     {0, 1, 2}, 0,           // Claude, Codex, Gemini, all shown
     DEVSET_ALERTS_DEFAULT,
+    true, 20,               // stuck agents: on, 20 min
 };
 static uint32_t alerts_local_at;
 static uint32_t last_work_ms;
@@ -28,6 +29,14 @@ static bool     dimmed;
 struct Stored {
     uint8_t     version;
     DevSettings s;
+};
+// Version 1, before the stuck nudge: kept to carry those settings over.
+struct DevSettingsV1 {
+    bool quiet_on; uint8_t quiet_from, quiet_to, dim_min, low_pct, focus_min, order[3], hidden, alerts;
+};
+struct StoredV1 {
+    uint8_t       version;
+    DevSettingsV1 s;
 };
 
 static void apply(void) {
@@ -45,7 +54,8 @@ static void save(void) {
 }
 
 static bool valid(const DevSettings& d) {
-    if (d.quiet_from > 47 || d.quiet_to > 47 || d.focus_min < 5 || d.focus_min > 120 || d.low_pct > 50) return false;
+    if (d.quiet_from > 47 || d.quiet_to > 47 || d.focus_min < 5 || d.focus_min > 120 || d.low_pct > 50 ||
+        d.stuck_min < 5 || d.stuck_min > 120) return false;
     bool seen[3] = {};
     for (uint8_t o : d.order) {
         if (o > 2 || seen[o]) return false;
@@ -58,9 +68,24 @@ void devset_init(void) {
     Preferences prefs;
     prefs.begin("clawdmeter", true);
     Stored st;
-    if (prefs.getBytesLength("devset") == sizeof st && prefs.getBytes("devset", &st, sizeof st) == sizeof st &&
-        st.version == DEVSET_VERSION && valid(st.s))
+    StoredV1 v1;
+    const size_t len = prefs.getBytesLength("devset");
+    if (len == sizeof st && prefs.getBytes("devset", &st, sizeof st) == sizeof st &&
+        st.version == DEVSET_VERSION && valid(st.s)) {
         s = st.s;
+    } else if (len == sizeof v1 && prefs.getBytes("devset", &v1, sizeof v1) == sizeof v1 && v1.version == 1) {
+        DevSettings n = s;
+        n.quiet_on = v1.s.quiet_on;
+        n.quiet_from = v1.s.quiet_from;
+        n.quiet_to = v1.s.quiet_to;
+        n.dim_min = v1.s.dim_min;
+        n.low_pct = v1.s.low_pct;
+        n.focus_min = v1.s.focus_min;
+        memcpy(n.order, v1.s.order, sizeof n.order);
+        n.hidden = v1.s.hidden;
+        n.alerts = v1.s.alerts;
+        if (valid(n)) s = n;
+    }
     prefs.end();
     last_work_ms = millis();
     apply();
@@ -127,10 +152,10 @@ void devset_tick(void) {
 
 void devset_print(void) {
     Serial.printf("Device settings: quiet %s %02d:%02d-%02d:%02d (now %s), dim %d min, low %d%%, focus %d min, "
-                  "order %d%d%d, hidden 0x%x, alerts 0x%x, chime %s\n",
+                  "order %d%d%d, hidden 0x%x, alerts 0x%x, stuck %s %d min, chime %s\n",
                   s.quiet_on ? "on" : "off", s.quiet_from / 2, s.quiet_from % 2 * 30, s.quiet_to / 2,
                   s.quiet_to % 2 * 30, devset_quiet_now() ? "quiet" : "not quiet", s.dim_min, s.low_pct,
-                  s.focus_min, s.order[0], s.order[1], s.order[2], s.hidden, s.alerts,
+                  s.focus_min, s.order[0], s.order[1], s.order[2], s.hidden, s.alerts, s.stuck_on ? "on" : "off", s.stuck_min,
                   device_chime_get() ? "on" : "off");
     Serial.printf("Device settings: untouched %lu s, no work %lu s, %s\n",
                   (unsigned long)(lv_display_get_inactive_time(NULL) / 1000),

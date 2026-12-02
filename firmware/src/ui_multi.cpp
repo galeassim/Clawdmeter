@@ -429,15 +429,19 @@ static void draw_agents(int h) {
     lv_obj_set_style_bg_color(ag_box, THEME_PANEL, 0);
     lv_obj_set_style_bg_color(ag_pill, THEME_BAR_BG, 0);
     lv_obj_set_style_text_color(lv_obj_get_child(ag_pill, 0), THEME_TEXT, 0);
-    int n[3] = { 0, 0, 0 };
-    for (int i = 0; i < ag.count; i++) n[ag.rows[i].state]++;
+    int n[3] = { 0, 0, 0 }, stuck = 0;
+    for (int i = 0; i < ag.count; i++) {
+        n[ag.rows[i].state]++;
+        if (ag.rows[i].stuck) stuck++;
+    }
     char buf[64] = "";
     int len = 0;
-    if (n[AG_WAITING]) len += snprintf(buf + len, sizeof buf - len, "%d waiting", n[AG_WAITING]);
+    if (stuck) len += snprintf(buf + len, sizeof buf - len, "%d stuck", stuck);
+    if (n[AG_WAITING]) len += snprintf(buf + len, sizeof buf - len, "%s%d waiting", len ? ", " : "", n[AG_WAITING]);
     if (n[AG_WORKING]) len += snprintf(buf + len, sizeof buf - len, "%s%d working", len ? ", " : "", n[AG_WORKING]);
     if (!len && n[AG_DONE]) snprintf(buf, sizeof buf, "%d done", n[AG_DONE]);
     lv_label_set_text(ag_sum, buf);
-    lv_obj_set_style_text_color(ag_sum, n[AG_WAITING] ? THEME_AMBER : THEME_DIM, 0);
+    lv_obj_set_style_text_color(ag_sum, stuck ? THEME_RED : n[AG_WAITING] ? THEME_AMBER : THEME_DIM, 0);
     lv_obj_set_width(ag_sum, iw * 2 / 3);
     lv_obj_set_pos(ag_sum, ML.inner_pad + iw - iw * 2 / 3, ML.inner_pad + 3);
 
@@ -468,7 +472,7 @@ static void draw_agents(int h) {
         const int y = top + i * line;
         lv_obj_set_size(w.dot, dot, dot);
         lv_obj_set_pos(w.dot, ML.inner_pad, y + (tf - dot) / 2);
-        lv_obj_set_style_bg_color(w.dot, agent_color(a.state), 0);
+        lv_obj_set_style_bg_color(w.dot, a.stuck ? THEME_RED : agent_color(a.state), 0);
         lv_obj_set_style_bg_opa(w.dot, LV_OPA_COVER, 0);
         int x = ML.inner_pad + dot + 10;
         lv_label_set_text(w.tool, a.codex ? "CX" : "CL");
@@ -479,9 +483,11 @@ static void draw_agents(int h) {
         lv_obj_set_style_text_color(w.title, a.state == AG_DONE ? THEME_DIM : THEME_TEXT, 0);
         lv_obj_set_width(w.title, ML.inner_pad + iw - age_w - 8 - x);
         lv_obj_set_pos(w.title, x, y);
-        agents_fmt_age(a.minutes, buf, sizeof buf);
+        if (a.stuck == AG_STUCK_LOOP) snprintf(buf, sizeof buf, "loop");
+        else if (a.stuck) snprintf(buf, sizeof buf, "stuck");
+        else agents_fmt_age(a.minutes, buf, sizeof buf);
         lv_label_set_text(w.age, buf);
-        lv_obj_set_style_text_color(w.age, a.state == AG_WAITING ? THEME_AMBER : THEME_DIM, 0);
+        lv_obj_set_style_text_color(w.age, a.stuck ? THEME_RED : a.state == AG_WAITING ? THEME_AMBER : THEME_DIM, 0);
         lv_obj_set_width(w.age, age_w);
         lv_obj_set_pos(w.age, ML.inner_pad + iw - age_w, y + (tf - sf) / 2 + 1);
     }
@@ -580,10 +586,10 @@ void multi_view_tick(void) {
         flash_on = phase;
         for (int i = 0; i < MP_COUNT; i++)
             if (low[i]) lv_obj_set_style_border_opa(rows[i].box, LV_OPA_50, 0);
-        // Waiting sessions' dots blink on the agents page.
+        // Waiting and stuck sessions' dots blink on the agents page.
         if (focus == AGENTS_PAGE)
             for (int i = 0; i < ag.count; i++)
-                if (ag.rows[i].state == AG_WAITING)
+                if (ag.rows[i].state == AG_WAITING || ag.rows[i].stuck)
                     lv_obj_set_style_bg_opa(ag_rows[i].dot, phase ? LV_OPA_COVER : LV_OPA_30, 0);
     }
     if (ag_hit >= 0 && lv_tick_get() - ag_hit_ms >= AG_HIT_MS) {

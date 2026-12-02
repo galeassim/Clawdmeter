@@ -193,6 +193,37 @@ static void send_info() {
 
 static bool on_tap(int x, int y);
 
+// Mark stuck agents by the device's setting, and nudge once per stuck spell:
+// Clawd points it out, the chime sounds if on, and the agents page shows.
+// `demo`: nudge even for a row already seen (the serial test).
+static void agents_handle_stuck(AgentsData* ad, bool demo = false) {
+    static uint32_t seen[AGENTS_MAX];
+    static int      seen_n;
+    const DevSettings& ds = devset();
+    agents_mark_stuck(ad, ds.stuck_on, ds.stuck_min);
+    uint32_t now[AGENTS_MAX];
+    int now_n = 0;
+    const AgentRow* first_new = nullptr;
+    for (int i = 0; i < ad->count; i++) {
+        const AgentRow& r = ad->rows[i];
+        if (!r.stuck) continue;
+        const uint32_t k = agents_row_key(r) ^ (uint32_t)r.stuck;
+        now[now_n++] = k;
+        bool known = false;
+        for (int j = 0; j < seen_n; j++) known |= seen[j] == k;
+        if ((!known || demo) && !first_new) first_new = &r;
+    }
+    memcpy(seen, now, sizeof now);
+    seen_n = now_n;
+    if (!first_new || ui_focus_quiet()) return;
+    char msg[96];
+    agents_stuck_text(*first_new, msg, sizeof msg);
+    Serial.printf("stuck: %s\n", msg);
+    if (!director_alerting()) director_alert(msg);
+    if (devset_may_chime()) sound_hal_chime();
+    ad->jump = true;
+}
+
 static void check_serial_cmd() {
     while (Serial.available()) {
         char c = Serial.read();
@@ -251,6 +282,13 @@ static void check_serial_cmd() {
                 if (agents_parse("{\"ag\":[[\"cx\",\"w\",2,\"Audit plan\"],[\"cl\",\"r\",5,\"Event import design\"],[\"cl\",\"d\",12,\"Clawdmeter agents view\"]],\"c\":1,\"j\":1}", &ad)) {
                     multi_view_agents(&ad);
                     sound_hal_chime();
+                }
+            }
+            else if (strcmp(cmd_buf, "agents stuck") == 0) {   // test: a quiet and a looping session until the next real write
+                AgentsData ad;
+                if (agents_parse("{\"ag\":[[\"cl\",\"r\",48,\"Event import design\",26],[\"cx\",\"r\",7,\"Audit plan\",255],[\"cl\",\"r\",3,\"Clawdmeter agents view\"]]}", &ad)) {
+                    agents_handle_stuck(&ad, true);
+                    multi_view_agents(&ad);
                 }
             }
             else if (strcmp(cmd_buf, "allview low") == 0) {   // test: Codex at 6% left until the next real write
@@ -689,6 +727,7 @@ void loop() {
         } else if (agents_is(rx)) {
             AgentsData ad;
             if (agents_parse(rx, &ad)) {
+                agents_handle_stuck(&ad);
                 if (ui_focus_quiet()) ad.chime = ad.jump = false;   // do not disturb
                 multi_view_agents(&ad);
                 for (int i = 0; i < ad.count; i++)

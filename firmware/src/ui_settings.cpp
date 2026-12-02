@@ -20,22 +20,25 @@ enum Item {
     I_DIM, I_LOW, I_FOCUS,
     I_BOX0, I_BOX1, I_BOX2,
     I_A_PERM, I_A_QUESTION, I_A_IDLE, I_A_ELICIT,
+    I_STUCK, I_STUCK_MIN,
     I_NONE,
 };
 enum Kind { K_SWITCH, K_STEP, K_BOX };
 
 #define ROWS 4
-#define PAGES 4
-static const char* const PAGE_NAMES[PAGES] = { "Sound", "Screen", "Boxes", "Alerts" };
+#define PAGES 5
+static const char* const PAGE_NAMES[PAGES] = { "Sound", "Screen", "Boxes", "Alerts", "Agents" };
 static const Item PAGE_ITEMS[PAGES][ROWS] = {
     { I_CHIME, I_QUIET, I_QFROM, I_QTO },
     { I_DIM, I_LOW, I_FOCUS, I_NONE },
     { I_BOX0, I_BOX1, I_BOX2, I_NONE },
     { I_A_PERM, I_A_QUESTION, I_A_IDLE, I_A_ELICIT },
+    { I_STUCK, I_STUCK_MIN, I_NONE, I_NONE },
 };
 static const char* const PROVIDERS[3] = { "Claude", "Codex", "Gemini" };
 static const uint8_t DIM_STEPS[] = { 0, 2, 5, 10, 15, 30, 60 };
 static const uint8_t LOW_STEPS[] = { 0, 5, 10, 15, 20, 25, 30 };
+static const uint8_t STUCK_STEPS[] = { 10, 15, 20, 30, 45, 60 };
 
 struct Button { lv_obj_t* box; lv_obj_t* lbl; };
 struct RowW {
@@ -132,7 +135,7 @@ static void build(void) {
 }
 
 static Kind kind(Item it) {
-    if (it == I_QFROM || it == I_QTO || it == I_DIM || it == I_LOW || it == I_FOCUS) return K_STEP;
+    if (it == I_QFROM || it == I_QTO || it == I_DIM || it == I_LOW || it == I_FOCUS || it == I_STUCK_MIN) return K_STEP;
     if (it >= I_BOX0 && it <= I_BOX2) return K_BOX;
     return K_SWITCH;
 }
@@ -156,6 +159,8 @@ static const char* name(Item it) {
     case I_A_QUESTION: return "Question";
     case I_A_IDLE: return "Idle prompt";
     case I_A_ELICIT: return "MCP input";
+    case I_STUCK: return "Stuck nudge";
+    case I_STUCK_MIN: return "Stuck after";
     default: return "";
     }
 }
@@ -164,6 +169,7 @@ static bool switch_on(Item it) {
     const DevSettings& s = devset();
     if (it == I_CHIME) return device_chime_get();
     if (it == I_QUIET) return s.quiet_on;
+    if (it == I_STUCK) return s.stuck_on;
     if (it >= I_BOX0 && it <= I_BOX2) return !(s.hidden & (1 << s.order[it - I_BOX0]));
     return s.alerts & alert_bit(it);
 }
@@ -179,6 +185,7 @@ static void step_text(Item it, char* buf, size_t cap) {
     case I_DIM: if (s.dim_min) snprintf(buf, cap, "%d min", s.dim_min); else snprintf(buf, cap, "Never"); break;
     case I_LOW: if (s.low_pct) snprintf(buf, cap, "%d%%", s.low_pct); else snprintf(buf, cap, "Off"); break;
     case I_FOCUS: snprintf(buf, cap, "%d min", s.focus_min); break;
+    case I_STUCK_MIN: snprintf(buf, cap, "%d min", s.stuck_min); break;
     default: buf[0] = 0;
     }
 }
@@ -214,6 +221,7 @@ static void paint(void) {
     lv_label_set_text(page_l, buf);
     lv_obj_set_style_text_color(page_l, THEME_DIM, 0);
     const bool quiet_on = devset().quiet_on;
+    const bool stuck_on = devset().stuck_on;
     for (int i = 0; i < ROWS; i++) {
         RowW& r = rows[i];
         const Item it = PAGE_ITEMS[page][i];
@@ -225,7 +233,7 @@ static void paint(void) {
         show(r.pill.box, it != I_NONE && k != K_STEP);
         if (it == I_NONE) continue;
         lv_label_set_text(r.name, name(it));
-        const bool greyed = (it == I_QFROM || it == I_QTO) && !quiet_on;
+        const bool greyed = ((it == I_QFROM || it == I_QTO) && !quiet_on) || (it == I_STUCK_MIN && !stuck_on);
         lv_obj_set_style_text_color(r.name, greyed ? THEME_DIM : THEME_TEXT, 0);
         if (k == K_STEP) {
             step_text(it, buf, sizeof buf);
@@ -318,6 +326,8 @@ static void act(Item it, int dir) {
     case I_QTO:   if (!s.quiet_on || !dir) return; s.quiet_to = (s.quiet_to + dir + 48) % 48; break;
     case I_DIM:   s.dim_min = step_in(DIM_STEPS, sizeof DIM_STEPS, s.dim_min, dir); break;
     case I_LOW:   s.low_pct = step_in(LOW_STEPS, sizeof LOW_STEPS, s.low_pct, dir); break;
+    case I_STUCK: s.stuck_on = !s.stuck_on; break;
+    case I_STUCK_MIN: if (!s.stuck_on || !dir) return; s.stuck_min = step_in(STUCK_STEPS, sizeof STUCK_STEPS, s.stuck_min, dir); break;
     case I_FOCUS: {
         const int m = s.focus_min + 5 * dir;
         s.focus_min = m < 5 ? 5 : m > 90 ? 90 : m;
